@@ -554,6 +554,8 @@ export default function App() {
               <DeepAnalysisTab
                 key={activeStudent.id}
                 video={activeVideo}
+                resolvedVideoUrl={resolvedVideoUrl}
+                athleteWeightLbs={activeStudent.weightLbs}
                 currentTimeSec={currentTimeSec}
                 isPlaying={isPlaying}
                 playbackRate={playbackRate}

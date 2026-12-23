@@ -169,6 +169,7 @@ export const ProCompareTab: React.FC<ProCompareTabProps> = ({
                 frame={studentFrame}
                 mode={mode}
                 handedness={hand}
+                athleteWeightLbs={student.weightLbs}
                 jointTiers={
                   studentReport?.perFrameJointTiers[
                     Math.min(
@@ -222,6 +223,7 @@ export const ProCompareTab: React.FC<ProCompareTabProps> = ({
               ghostProFrame={proFrame}
               mode={mode}
               handedness={hand}
+              athleteWeightLbs={student.weightLbs}
               jointTiers={activeStudentTiers}
               rearLoadPct={activeStudentWeight?.rearPct}
               frontLoadPct={activeStudentWeight?.frontPct}

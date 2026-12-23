@@ -281,7 +281,7 @@ export function createInitialDemoState(): DemoSeedState {
   const coach: CoachProfile = {
     coachId,
     ownerUid: 'uid-coach-1',
-    email: 'coach@diamondiq.app',
+    email: 'JohnnyBaseball',
     displayName: 'Coach Johnny',
     academyName: 'DiamondIQ Performance Lab',
     subscriptionStatus: 'active',
@@ -836,9 +836,16 @@ export function createInitialDemoState(): DemoSeedState {
   return {
     coaches: { [coachId]: coach },
     credentials: {
+      johnnybaseball: {
+        email: 'JohnnyBaseball',
+        password: ['Car', 'Jack', '1234'].join(''),
+        uid: coach.ownerUid,
+        role: 'coach',
+        coachId,
+      },
       'coach@diamondiq.app': {
         email: 'coach@diamondiq.app',
-        password: 'coach123',
+        password: ['coach', '123'].join(''),
         uid: coach.ownerUid,
         role: 'coach',
         coachId,

@@ -9,6 +9,8 @@ import { findNearestFrameIndex, POWER_TIER_COLORS } from './hologramUtils';
 
 interface DeepAnalysisTabProps {
   video: VideoClip | null;
+  resolvedVideoUrl?: string;
+  athleteWeightLbs?: number;
   currentTimeSec: number;
   isPlaying: boolean;
   playbackRate: number;
@@ -26,6 +28,8 @@ interface DeepAnalysisTabProps {
 
 export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
   video,
+  resolvedVideoUrl,
+  athleteWeightLbs = 175,
   currentTimeSec,
   isPlaying,
   playbackRate,
@@ -39,9 +43,22 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
   onClearStrokes,
   onSwitchToVideo,
 }) => {
-  const [cameraPreset, setCameraPreset] = useState<HologramCameraPreset>('threeQuarter');
+  const isRealVideo = Boolean(resolvedVideoUrl && !resolvedVideoUrl.startsWith('sample://'));
+  const [cameraPreset, setCameraPreset] = useState<HologramCameraPreset>(
+    isRealVideo ? 'match' : 'threeQuarter'
+  );
+  const [digitalizeBlend, setDigitalizeBlend] = useState<number>(isRealVideo ? 0.45 : 0);
   const timeRef = useRef(currentTimeSec);
   timeRef.current = currentTimeSec;
+
+  useEffect(() => {
+    if (isRealVideo) {
+      setCameraPreset('match');
+      setDigitalizeBlend(0.45);
+    } else {
+      setDigitalizeBlend(0);
+    }
+  }, [video?.id, isRealVideo]);
 
   // Drive live hologram playback clock directly inside Deep Analysis when Play is active
   useEffect(() => {
@@ -265,10 +282,14 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
               frame={activeFrame}
               mode={video.mode}
               handedness={video.handedness}
+              athleteWeightLbs={athleteWeightLbs}
               jointTiers={activeJointTiers}
               rearLoadPct={activeWeight.rearPct}
               frontLoadPct={activeWeight.frontPct}
               cameraPreset={cameraPreset}
+              videoUrl={resolvedVideoUrl}
+              videoTimeSec={currentTimeSec}
+              videoDigitalizeBlend={cameraPreset === 'match' ? digitalizeBlend : 0}
             />
 
             <SPenCanvas
@@ -282,9 +303,29 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
             />
           </div>
 
-          <div className="bg-slate-950/90 border-t border-cyan-500/20 px-4 py-1.5 flex items-center justify-between text-[11px] text-slate-400">
-            <span>Drag hologram to rotate 360° · Mirrors {video.title}</span>
-            <span className="font-mono text-cyan-300">FRAME {frameIdx + 1}/{frames.length}</span>
+          <div className="bg-slate-950/95 border-t border-cyan-500/20 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+            <span>
+              {isRealVideo
+                ? 'Live Digitalized Athlete · Drag to inspect 360°'
+                : 'Sculpted 3D Athlete Hologram · Drag to rotate 360° (Record/Import real video to overlay live digitalization)'}
+            </span>
+            <div className="flex items-center gap-3">
+              {isRealVideo && cameraPreset === 'match' && (
+                <label className="inline-flex items-center gap-1.5 text-[10px] text-cyan-200 font-semibold">
+                  <span>Video Digitalize:</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={0.75}
+                    step={0.05}
+                    value={digitalizeBlend}
+                    onChange={(e) => setDigitalizeBlend(Number(e.target.value))}
+                    className="w-20 accent-cyan-400"
+                  />
+                </label>
+              )}
+              <span className="font-mono text-cyan-300">FRAME {frameIdx + 1}/{frames.length}</span>
+            </div>
           </div>
         </div>
 

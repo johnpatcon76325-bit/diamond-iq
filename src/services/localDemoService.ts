@@ -67,7 +67,14 @@ export class LocalDemoService implements DataService {
     const raw = localStorage.getItem(STATE_KEY);
     if (raw) {
       try {
-        return JSON.parse(raw) as DemoSeedState;
+        const parsed = JSON.parse(raw) as DemoSeedState;
+        // Ensure existing local caches seamlessly receive the JohnnyBaseball Admin login
+        if (parsed.credentials && !parsed.credentials.johnnybaseball) {
+          const seed = createInitialDemoState();
+          parsed.credentials.johnnybaseball = seed.credentials.johnnybaseball;
+          localStorage.setItem(STATE_KEY, JSON.stringify(parsed));
+        }
+        return parsed;
       } catch {
         // reset corrupted local demo state
       }
@@ -514,7 +521,8 @@ export class LocalDemoService implements DataService {
     if (newPassword.length < 6) throw new Error('Password must be at least 6 characters.');
     const state = this.loadState();
     const session = this.requireSession();
-    const cred = state.credentials[session.email];
+    const key = session.email.trim().toLowerCase();
+    const cred = state.credentials[key];
     if (!cred) throw new Error('Account credentials not found.');
     cred.password = newPassword;
     this.saveState(state);

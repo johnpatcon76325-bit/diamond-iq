@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { landmarksToHologramPose, POWER_TIER_COLORS } from '../hologramUtils';
+import {
+  computeAthleteProportions,
+  landmarksToHologramPose,
+  POWER_TIER_COLORS,
+  sampleKineticPathPoints,
+} from '../hologramUtils';
 import { generatePoseSequence } from '../../../data/sampleData';
 
 describe('Hologram Retargeting & Power-Loss Visual Mapping', () => {
@@ -15,7 +20,6 @@ describe('Hologram Retargeting & Power-Loss Visual Mapping', () => {
     const pose = landmarksToHologramPose(frames[18], 'hitting', 'R');
 
     expect(pose.joints.length).toBe(33);
-    // Feet rest near y = 0, head sits well above pelvis
     const head = pose.joints[0];
     const leftAnkle = pose.joints[27];
     const rightAnkle = pose.joints[28];
@@ -25,6 +29,19 @@ describe('Hologram Retargeting & Power-Loss Visual Mapping', () => {
     expect(head.y).toBeGreaterThan(1.2);
     expect(pose.batSegment).toBeDefined();
     expect(Number.isFinite(pose.batSegment!.tip.x)).toBe(true);
+  });
+
+  it('derives individual athlete body proportions and internal kinetic chain spline from real pose', () => {
+    const frames = generatePoseSequence('pitching', 'R', { faultLevel: 'pro' });
+    const pose = landmarksToHologramPose(frames[18], 'pitching', 'R');
+    const props = computeAthleteProportions(pose, 195);
+    expect(props.shoulderRadius).toBeGreaterThan(0.12);
+    expect(props.hipRadius).toBeGreaterThan(0.09);
+    expect(props.limbThicknessScale).toBeGreaterThan(0.8);
+
+    const path = sampleKineticPathPoints(pose, 'R');
+    expect(path.primarySpine.length).toBeGreaterThanOrEqual(8);
+    expect(path.secondaryBranches.length).toBeGreaterThanOrEqual(2);
   });
 
   it('handles empty or partial pose frames with a finite athletic fallback', () => {

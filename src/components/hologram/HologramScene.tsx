@@ -1,11 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import type { Handedness, JointZoneId, MechanicMode, PoseFrame, PowerTier } from '../../types/domain';
 import {
+  computeAthleteProportions,
   getZoneAnchorPosition,
   isWebGLAvailable,
   landmarksToHologramPose,
   POWER_TIER_COLORS,
+  sampleKineticPathPoints,
   type HologramPose,
   type Vec3,
 } from './hologramUtils';
@@ -17,68 +22,87 @@ interface HologramSceneProps {
   ghostProFrame?: PoseFrame;
   mode: MechanicMode;
   handedness: Handedness;
+  athleteWeightLbs?: number;
   jointTiers?: Record<JointZoneId, PowerTier>;
   rearLoadPct?: number;
   frontLoadPct?: number;
   cameraPreset?: HologramCameraPreset;
   compact?: boolean;
+  /** Optional real video URL + current timestamp to digitalize the actual student behind the 3D hologram */
+  videoUrl?: string;
+  videoTimeSec?: number;
+  videoDigitalizeBlend?: number; // 0..0.75
 }
 
-const ANATOMICAL_LIMBS: { a: number; b: number; rTop: number; rBot: number }[] = [
-  // Upper arms & forearms
-  { a: 11, b: 13, rTop: 0.056, rBot: 0.044 },
-  { a: 13, b: 15, rTop: 0.043, rBot: 0.032 },
-  { a: 12, b: 14, rTop: 0.056, rBot: 0.044 },
-  { a: 14, b: 16, rTop: 0.043, rBot: 0.032 },
-  // Thighs & calves
-  { a: 23, b: 25, rTop: 0.088, rBot: 0.062 },
-  { a: 25, b: 27, rTop: 0.058, rBot: 0.04 },
-  { a: 24, b: 26, rTop: 0.088, rBot: 0.062 },
-  { a: 26, b: 28, rTop: 0.058, rBot: 0.04 },
+const ANATOMICAL_LIMBS: {
+  a: number;
+  b: number;
+  profile: 'upperArm' | 'forearm' | 'thigh' | 'calf';
+}[] = [
+  { a: 11, b: 13, profile: 'upperArm' },
+  { a: 13, b: 15, profile: 'forearm' },
+  { a: 12, b: 14, profile: 'upperArm' },
+  { a: 14, b: 16, profile: 'forearm' },
+  { a: 23, b: 25, profile: 'thigh' },
+  { a: 25, b: 27, profile: 'calf' },
+  { a: 24, b: 26, profile: 'thigh' },
+  { a: 26, b: 28, profile: 'calf' },
 ];
 
-const FRESNEL_VERTEX = `
+/**
+ * Custom X-Ray Holographic Fresnel Shader:
+ * Deep translucent cobalt core + bright luminous electric-cyan silhouette rim +
+ * fine anatomical scanlines and subtle contour grid shimmer (modeled on reference image).
+ */
+const HOLO_VERTEX = `
   varying vec3 vNormal;
   varying vec3 vViewPosition;
-  varying float vWorldY;
+  varying vec3 vWorldPos;
   void main() {
     vNormal = normalize(normalMatrix * normal);
     vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
     vViewPosition = -mvPosition.xyz;
-    vWorldY = (modelMatrix * vec4(position, 1.0)).y;
+    vWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;
     gl_Position = projectionMatrix * mvPosition;
   }
 `;
 
-const FRESNEL_FRAGMENT = `
-  uniform vec3 uColor;
+const HOLO_FRAGMENT = `
+  uniform vec3 uCoreColor;
   uniform vec3 uRimColor;
   uniform float uTime;
   uniform float uOpacity;
   varying vec3 vNormal;
   varying vec3 vViewPosition;
-  varying float vWorldY;
+  varying vec3 vWorldPos;
   void main() {
     vec3 normal = normalize(vNormal);
     vec3 viewDir = normalize(vViewPosition);
-    float fresnel = pow(1.0 - abs(dot(normal, viewDir)), 2.2);
-    float scan = 0.88 + 0.12 * sin(vWorldY * 38.0 - uTime * 3.5);
-    vec3 finalColor = mix(uColor, uRimColor, fresnel) * scan;
-    float alpha = clamp((0.24 + fresnel * 0.78) * uOpacity, 0.08, 0.96);
-    gl_FragColor = vec4(finalColor, alpha);
+    float ndotv = abs(dot(normal, viewDir));
+    float fresnel = pow(1.0 - ndotv, 2.35);
+    float innerEdge = pow(1.0 - ndotv, 5.0);
+
+    // Fine futuristic LIDAR scanlines + slow upward digitalization sweep
+    float fineScan = 0.90 + 0.10 * sin(vWorldPos.y * 78.0 - uTime * 3.8);
+    float sweepWave = smoothstep(0.92, 1.0, sin(vWorldPos.y * 2.8 - uTime * 1.4));
+    vec3 col = mix(uCoreColor, uRimColor, fresnel) * fineScan;
+    col += uRimColor * innerEdge * 0.55 + vec3(0.35, 0.92, 1.0) * sweepWave * 0.28;
+
+    float alpha = clamp((0.14 + fresnel * 0.78 + sweepWave * 0.16) * uOpacity, 0.06, 0.96);
+    gl_FragColor = vec4(col, alpha);
   }
 `;
 
-function createFresnelMaterial(coreHex: string, rimHex: string, opacity = 0.92): THREE.ShaderMaterial {
+function createHoloSkinMaterial(coreHex: string, rimHex: string, opacity = 0.95): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
-      uColor: { value: new THREE.Color(coreHex) },
+      uCoreColor: { value: new THREE.Color(coreHex) },
       uRimColor: { value: new THREE.Color(rimHex) },
       uTime: { value: 0 },
       uOpacity: { value: opacity },
     },
-    vertexShader: FRESNEL_VERTEX,
-    fragmentShader: FRESNEL_FRAGMENT,
+    vertexShader: HOLO_VERTEX,
+    fragmentShader: HOLO_FRAGMENT,
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
@@ -86,14 +110,105 @@ function createFresnelMaterial(coreHex: string, rimHex: string, opacity = 0.92):
   });
 }
 
-function positionLimbMesh(mesh: THREE.Mesh, a: Vec3, b: Vec3) {
-  const va = new THREE.Vector3(a.x, a.y, a.z);
-  const vb = new THREE.Vector3(b.x, b.y, b.z);
+/** Sculpted human cranium + jawline lathe profile (unit height centered at origin) */
+function createSculptedHeadGeometry(): THREE.LatheGeometry {
+  const pts = [
+    new THREE.Vector2(0.001, -0.115), // chin point
+    new THREE.Vector2(0.042, -0.102), // lower jaw
+    new THREE.Vector2(0.068, -0.068), // jawline
+    new THREE.Vector2(0.082, -0.02),  // cheeks
+    new THREE.Vector2(0.086, 0.03),   // temples
+    new THREE.Vector2(0.083, 0.075),  // forehead
+    new THREE.Vector2(0.064, 0.108),  // upper cranium
+    new THREE.Vector2(0.032, 0.125),
+    new THREE.Vector2(0.001, 0.13),   // crown
+  ];
+  const geo = new THREE.LatheGeometry(pts, 28);
+  geo.scale(0.92, 1.0, 1.08); // natural front-to-back cranial depth
+  return geo;
+}
+
+/** Sculpted athletic torso (deltoid/chest flare -> ribcage -> tapered waist -> hips) */
+function createSculptedTorsoGeometry(): THREE.LatheGeometry {
+  const pts = [
+    new THREE.Vector2(0.001, -0.52),
+    new THREE.Vector2(0.11, -0.5),   // base of pelvis
+    new THREE.Vector2(0.135, -0.36), // glutes / hips
+    new THREE.Vector2(0.118, -0.14), // athletic waist / obliques
+    new THREE.Vector2(0.132, 0.06),  // lower ribcage
+    new THREE.Vector2(0.158, 0.28),  // lats & chest
+    new THREE.Vector2(0.172, 0.42),  // broad shoulder line
+    new THREE.Vector2(0.11, 0.49),   // trapezius slope
+    new THREE.Vector2(0.052, 0.52),  // neck collar
+    new THREE.Vector2(0.001, 0.53),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 32);
+  geo.scale(1.12, 1.0, 0.72); // realistic human chest width vs front-to-back thickness
+  return geo;
+}
+
+/** Sculpted muscular limb lathe geometry spanning y = -0.5 to +0.5 */
+function createMuscularLimbGeometry(
+  profile: 'upperArm' | 'forearm' | 'thigh' | 'calf'
+): THREE.LatheGeometry {
+  let radii: [number, number][];
+  if (profile === 'upperArm') {
+    radii = [
+      [0.001, -0.5],
+      [0.038, -0.46], // elbow end
+      [0.046, -0.25],
+      [0.056, 0.04],  // bicep/tricep peak
+      [0.062, 0.34],  // deltoid cap
+      [0.048, 0.48],
+      [0.001, 0.5],
+    ];
+  } else if (profile === 'forearm') {
+    radii = [
+      [0.001, -0.5],
+      [0.026, -0.47], // wrist
+      [0.032, -0.2],
+      [0.045, 0.18],  // forearm extensor/flexor fullness
+      [0.044, 0.44],  // elbow
+      [0.001, 0.5],
+    ];
+  } else if (profile === 'thigh') {
+    radii = [
+      [0.001, -0.5],
+      [0.054, -0.47], // knee
+      [0.068, -0.18],
+      [0.084, 0.14],  // quad/hamstring sweep
+      [0.092, 0.4],   // upper hip/thigh
+      [0.072, 0.49],
+      [0.001, 0.5],
+    ];
+  } else {
+    radii = [
+      [0.001, -0.5],
+      [0.034, -0.47], // ankle
+      [0.042, -0.18], // achilles taper
+      [0.062, 0.16],  // gastrocnemius calf peak
+      [0.055, 0.44],  // knee
+      [0.001, 0.5],
+    ];
+  }
+  const pts = radii.map(([r, y]) => new THREE.Vector2(r, y));
+  return new THREE.LatheGeometry(pts, 20);
+}
+
+function orientBetweenPoints(
+  obj: THREE.Object3D,
+  from: Vec3,
+  to: Vec3,
+  thicknessX = 1,
+  thicknessZ = 1
+) {
+  const va = new THREE.Vector3(from.x, from.y, from.z);
+  const vb = new THREE.Vector3(to.x, to.y, to.z);
   const dir = new THREE.Vector3().subVectors(vb, va);
   const len = Math.max(0.02, dir.length());
-  mesh.position.copy(va).addScaledVector(dir, 0.5);
-  mesh.scale.set(1, len, 1);
-  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+  obj.position.copy(va).addScaledVector(dir, 0.5);
+  obj.scale.set(thicknessX, len, thicknessZ);
+  obj.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
 }
 
 const DEFAULT_TIERS: Record<JointZoneId, PowerTier> = {
@@ -109,48 +224,86 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
   ghostProFrame,
   mode,
   handedness,
+  athleteWeightLbs = 175,
   jointTiers = DEFAULT_TIERS,
   rearLoadPct = 55,
   frontLoadPct = 45,
   cameraPreset = 'threeQuarter',
   compact = false,
+  videoUrl,
+  videoTimeSec = 0,
+  videoDigitalizeBlend = 0,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvas2dRef = useRef<HTMLCanvasElement | null>(null);
+  const bgVideoRef = useRef<HTMLVideoElement | null>(null);
   const [webglOk, setWebglOk] = useState<boolean>(() => isWebGLAvailable());
-  const orbitRef = useRef({ yaw: 0.35, pitch: 0.14, dragging: false, lastX: 0, lastY: 0 });
+  const orbitRef = useRef({ yaw: 0.35, pitch: 0.12, dragging: false, lastX: 0, lastY: 0 });
+
+  const hasRealVideoBackdrop = Boolean(
+    videoUrl && !videoUrl.startsWith('sample://') && videoDigitalizeBlend > 0.02
+  );
+
+  // Sync optional digitalized real-video backdrop frame to exact scrub timestamp
+  useEffect(() => {
+    const vid = bgVideoRef.current;
+    if (!vid || !hasRealVideoBackdrop) return;
+    if (Math.abs(vid.currentTime - videoTimeSec) > 0.03) {
+      vid.currentTime = videoTimeSec;
+    }
+  }, [videoTimeSec, hasRealVideoBackdrop, videoUrl]);
 
   const pose = useMemo(
     () => landmarksToHologramPose(frame, mode, handedness),
     [frame, mode, handedness]
+  );
+  const proportions = useMemo(
+    () => computeAthleteProportions(pose, athleteWeightLbs),
+    [pose, athleteWeightLbs]
   );
   const ghostPose = useMemo(
     () => (ghostProFrame ? landmarksToHologramPose(ghostProFrame, mode, handedness) : null),
     [ghostProFrame, mode, handedness]
   );
 
-  // Sync preset angles
   useEffect(() => {
     if (cameraPreset === 'match') {
       orbitRef.current.yaw = 0.0;
-      orbitRef.current.pitch = 0.08;
+      orbitRef.current.pitch = 0.04;
     } else if (cameraPreset === 'threeQuarter') {
       orbitRef.current.yaw = 0.42;
-      orbitRef.current.pitch = 0.16;
+      orbitRef.current.pitch = 0.14;
     } else if (cameraPreset === 'front') {
       orbitRef.current.yaw = Math.PI / 2;
-      orbitRef.current.pitch = 0.1;
+      orbitRef.current.pitch = 0.08;
     } else {
       orbitRef.current.yaw = 0.2;
       orbitRef.current.pitch = 1.05;
     }
   }, [cameraPreset]);
 
-  // Keep latest props in a ref so the Three.js animation loop reads fresh pose without recreating WebGL context
-  const liveDataRef = useRef({ pose, ghostPose, jointTiers, rearLoadPct, frontLoadPct, handedness });
-  liveDataRef.current = { pose, ghostPose, jointTiers, rearLoadPct, frontLoadPct, handedness };
+  const liveDataRef = useRef({
+    pose,
+    proportions,
+    ghostPose,
+    jointTiers,
+    rearLoadPct,
+    frontLoadPct,
+    handedness,
+    transparentBg: hasRealVideoBackdrop,
+  });
+  liveDataRef.current = {
+    pose,
+    proportions,
+    ghostPose,
+    jointTiers,
+    rearLoadPct,
+    frontLoadPct,
+    handedness,
+    transparentBg: hasRealVideoBackdrop,
+  };
 
-  // Three.js WebGL Futuristic Glowing Blue Hologram Renderer
+  // Three.js Sculpted Anatomical Hologram + UnrealBloom + Glowing Kinetic Filaments
   useEffect(() => {
     if (!webglOk || !containerRef.current) return;
     const container = containerRef.current;
@@ -158,118 +311,259 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
     const height = Math.max(240, container.clientHeight);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 30);
+    const camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 30);
 
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: true,
+        powerPreference: 'high-performance',
+      });
     } catch {
       setWebglOk(false);
       return;
     }
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setClearColor(0x050914, 1);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    // Subtle futuristic floor grid & hologram rings
-    const grid = new THREE.GridHelper(6, 24, 0x00e5ff, 0x0f2744);
+    // Optional UnrealBloom volumetric glow post-processing
+    let composer: EffectComposer | null = null;
+    try {
+      const renderPass = new RenderPass(scene, camera);
+      const bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.72, 0.55, 0.22);
+      composer = new EffectComposer(renderer);
+      composer.addPass(renderPass);
+      composer.addPass(bloomPass);
+    } catch {
+      composer = null;
+    }
+
+    // Sci-Fi Floor Scanner Grid + Concentric Calibration Rings
+    const grid = new THREE.GridHelper(6.5, 28, 0x00e5ff, 0x0b2244);
     grid.position.y = 0;
     const gridMats = Array.isArray(grid.material) ? grid.material : [grid.material];
     gridMats.forEach((m) => {
       m.transparent = true;
-      m.opacity = 0.28;
+      m.opacity = 0.24;
     });
     scene.add(grid);
 
-    const holoMat = createFresnelMaterial('#0a469e', '#38e8ff', 0.95);
-    const ghostMat = createFresnelMaterial('#78530a', '#fde68a', 0.36);
+    const floorRingMat = new THREE.MeshBasicMaterial({
+      color: 0x00e5ff,
+      transparent: true,
+      opacity: 0.22,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    const outerScanRing = new THREE.Mesh(new THREE.RingGeometry(0.95, 0.98, 64), floorRingMat);
+    outerScanRing.rotation.x = -Math.PI / 2;
+    outerScanRing.position.y = 0.006;
+    const innerScanRing = new THREE.Mesh(new THREE.RingGeometry(0.54, 0.56, 48), floorRingMat);
+    innerScanRing.rotation.x = -Math.PI / 2;
+    innerScanRing.position.y = 0.008;
+    scene.add(outerScanRing, innerScanRing);
 
-    // Build sculpted anatomical body parts for Student Hologram
+    // Materials: Dual-pass sculpted Fresnel skin + fine holographic wireframe mesh overlay
+    const holoSkinMat = createHoloSkinMaterial('#07327d', '#58f2ff', 0.96);
+    const holoWireMat = new THREE.MeshBasicMaterial({
+      color: 0x38e8ff,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.13,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const ghostMat = createHoloSkinMaterial('#784c0a', '#fde68a', 0.34);
+
+    // Helper: creates a dual-layered sculpted holographic part (glowing skin + subtle scan mesh)
+    const makeHoloPart = (geometry: THREE.BufferGeometry): THREE.Group => {
+      const grp = new THREE.Group();
+      const skin = new THREE.Mesh(geometry, holoSkinMat);
+      const wire = new THREE.Mesh(geometry, holoWireMat);
+      wire.scale.setScalar(1.012);
+      grp.add(skin, wire);
+      return grp;
+    };
+
     const studentGroup = new THREE.Group();
     scene.add(studentGroup);
 
-    const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.115, 24, 24), holoMat);
-    const neckMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.056, 1, 14), holoMat);
-    const ribcageMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.135, 1, 20, 4), holoMat);
-    const pelvisMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.138, 0.145, 1, 18), holoMat);
-    studentGroup.add(headMesh, neckMesh, ribcageMesh, pelvisMesh);
+    // Sculpted Anatomical Body Parts
+    const headGeo = createSculptedHeadGeometry();
+    const neckGeo = new THREE.CylinderGeometry(0.044, 0.056, 1, 16);
+    const torsoGeo = createSculptedTorsoGeometry();
+    const shoulderCapGeo = new THREE.SphereGeometry(0.068, 18, 16);
+    const handGeo = new THREE.SphereGeometry(0.042, 14, 12);
+    handGeo.scale(0.85, 1.25, 0.65);
+    const cleatGeo = new THREE.BoxGeometry(0.085, 0.055, 0.19);
 
-    const limbMeshes = ANATOMICAL_LIMBS.map((l) => {
-      const mesh = new THREE.Mesh(new THREE.CylinderGeometry(l.rBot, l.rTop, 1, 16), holoMat);
-      studentGroup.add(mesh);
-      return mesh;
+    const headPart = makeHoloPart(headGeo);
+    const neckPart = makeHoloPart(neckGeo);
+    const torsoPart = makeHoloPart(torsoGeo);
+    const leftDeltoid = makeHoloPart(shoulderCapGeo);
+    const rightDeltoid = makeHoloPart(shoulderCapGeo);
+    const leftHand = makeHoloPart(handGeo);
+    const rightHand = makeHoloPart(handGeo);
+    const leftCleat = makeHoloPart(cleatGeo);
+    const rightCleat = makeHoloPart(cleatGeo);
+    studentGroup.add(
+      headPart,
+      neckPart,
+      torsoPart,
+      leftDeltoid,
+      rightDeltoid,
+      leftHand,
+      rightHand,
+      leftCleat,
+      rightCleat
+    );
+
+    const limbGeos = {
+      upperArm: createMuscularLimbGeometry('upperArm'),
+      forearm: createMuscularLimbGeometry('forearm'),
+      thigh: createMuscularLimbGeometry('thigh'),
+      calf: createMuscularLimbGeometry('calf'),
+    };
+    const limbParts = ANATOMICAL_LIMBS.map((l) => {
+      const part = makeHoloPart(limbGeos[l.profile]);
+      studentGroup.add(part);
+      return part;
     });
 
     // Stylized glowing holographic bat
-    const batMat = createFresnelMaterial('#0284c7', '#7dd3fc', 0.85);
-    const batMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.016, 1, 14), batMat);
+    const batMat = createHoloSkinMaterial('#0284c7', '#a5f3fc', 0.92);
+    const batGeo = new THREE.CylinderGeometry(0.034, 0.015, 1, 18);
+    const batMesh = new THREE.Mesh(batGeo, batMat);
     studentGroup.add(batMesh);
 
-    // Internal Glowing Kinetic Energy Pathways (Spine + Kinetic Chain like reference image!)
-    const energyLineGeo = new THREE.BufferGeometry();
-    const energyLineMat = new THREE.LineBasicMaterial({
-      color: 0xff6b4a,
+    // Internal Fiery/Kinetic Anatomical Energy Network (Spine + Branching Pathways)
+    const primaryChainMat = new THREE.MeshBasicMaterial({
+      color: 0xff6b35,
       transparent: true,
       opacity: 0.92,
       blending: THREE.AdditiveBlending,
+      depthWrite: false,
     });
-    const energyChainLine = new THREE.Line(energyLineGeo, energyLineMat);
-    studentGroup.add(energyChainLine);
+    const branchChainMat = new THREE.LineBasicMaterial({
+      color: 0xff8c52,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+    });
 
-    // Dynamic Joint Power-Loss Halos (Green / Yellow / Orange / Red)
+    // Dynamic segmented spinal core spheres + connecting filament lines (zero per-frame geometry leak!)
+    const spineNodeCount = 16;
+    const spineNodeGeo = new THREE.SphereGeometry(0.017, 10, 10);
+    const spineNodes: THREE.Mesh[] = [];
+    for (let i = 0; i < spineNodeCount; i++) {
+      const m = new THREE.Mesh(spineNodeGeo, primaryChainMat);
+      studentGroup.add(m);
+      spineNodes.push(m);
+    }
+
+    const spineLineGeo = new THREE.BufferGeometry();
+    const spineLine = new THREE.Line(spineLineGeo, branchChainMat);
+    studentGroup.add(spineLine);
+
+    const branchLines = [0, 1, 2].map(() => {
+      const g = new THREE.BufferGeometry();
+      const l = new THREE.Line(g, branchChainMat);
+      studentGroup.add(l);
+      return { geo: g, line: l };
+    });
+
+    // 140 Animated Luminous Energy Particles streaming up the kinetic chain
+    const particleCount = 140;
+    const particlePositions = new Float32Array(particleCount * 3);
+    const particleGeo = new THREE.BufferGeometry();
+    particleGeo.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3));
+    const particleMat = new THREE.PointsMaterial({
+      color: 0x7df9ff,
+      size: 0.028,
+      transparent: true,
+      opacity: 0.88,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const energyParticles = new THREE.Points(particleGeo, particleMat);
+    studentGroup.add(energyParticles);
+
+    // Multi-layered Joint Power-Loss Cores (Green / Yellow / Orange / Red)
     const zones: JointZoneId[] = ['rearHip', 'pelvisCore', 'frontKnee', 'shoulders', 'handsArm'];
-    const haloMeshes: Record<JointZoneId, THREE.Mesh> = {} as Record<JointZoneId, THREE.Mesh>;
+    const haloCoreGeo = new THREE.SphereGeometry(0.048, 16, 16);
+    const haloAuraGeo = new THREE.SphereGeometry(0.105, 18, 18);
+    const haloGroups: Record<JointZoneId, { core: THREE.Mesh; aura: THREE.Mesh }> = {} as Record<
+      JointZoneId,
+      { core: THREE.Mesh; aura: THREE.Mesh }
+    >;
+
     for (const z of zones) {
-      const mat = new THREE.MeshBasicMaterial({
+      const coreMat = new THREE.MeshBasicMaterial({
         color: 0x22c55e,
         transparent: true,
-        opacity: 0.55,
+        opacity: 0.92,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
-      const sphere = new THREE.Mesh(new THREE.SphereGeometry(0.095, 18, 18), mat);
-      studentGroup.add(sphere);
-      haloMeshes[z] = sphere;
+      const auraMat = new THREE.MeshBasicMaterial({
+        color: 0x22c55e,
+        transparent: true,
+        opacity: 0.34,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const core = new THREE.Mesh(haloCoreGeo, coreMat);
+      const aura = new THREE.Mesh(haloAuraGeo, auraMat);
+      studentGroup.add(core, aura);
+      haloGroups[z] = { core, aura };
     }
 
-    // Ground Weight-Load Force Rings under rear & lead feet
+    // Dynamic Ground Weight-Load Force Rings under rear & lead cleats
     const rearRingMat = new THREE.MeshBasicMaterial({
       color: 0x00e5ff,
       transparent: true,
-      opacity: 0.7,
+      opacity: 0.78,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
     });
     const frontRingMat = new THREE.MeshBasicMaterial({
       color: 0x22c55e,
       transparent: true,
-      opacity: 0.7,
+      opacity: 0.78,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
     });
-    const rearFootRing = new THREE.Mesh(new THREE.RingGeometry(0.09, 0.16, 28), rearRingMat);
+    const rearFootRing = new THREE.Mesh(new THREE.RingGeometry(0.085, 0.165, 32), rearRingMat);
     rearFootRing.rotation.x = -Math.PI / 2;
-    const frontFootRing = new THREE.Mesh(new THREE.RingGeometry(0.09, 0.16, 28), frontRingMat);
+    const frontFootRing = new THREE.Mesh(new THREE.RingGeometry(0.085, 0.165, 32), frontRingMat);
     frontFootRing.rotation.x = -Math.PI / 2;
     scene.add(rearFootRing, frontFootRing);
 
-    // Optional Pro Ghost Overlay group (gold/white wireframe hologram)
+    // Optional Gold Pro Ghost Overlay
     const ghostGroup = new THREE.Group();
     scene.add(ghostGroup);
-    const ghostHead = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 16), ghostMat);
-    const ghostTorso = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.125, 1, 14), ghostMat);
+    const ghostHead = new THREE.Mesh(headGeo, ghostMat);
+    const ghostTorso = new THREE.Mesh(torsoGeo, ghostMat);
     const ghostLimbs = ANATOMICAL_LIMBS.map((l) => {
-      const m = new THREE.Mesh(new THREE.CylinderGeometry(l.rBot * 0.85, l.rTop * 0.85, 1, 12), ghostMat);
+      const m = new THREE.Mesh(limbGeos[l.profile], ghostMat);
       ghostGroup.add(m);
       return m;
     });
     ghostGroup.add(ghostHead, ghostTorso);
 
-    // Release arc for pitching/catching
+    // Release trajectory arc (Pitching/Catching)
     const arcGeo = new THREE.BufferGeometry();
-    const arcMat = new THREE.LineBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0.85 });
+    const arcMat = new THREE.LineBasicMaterial({
+      color: 0x38e8ff,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+    });
     const arcLine = new THREE.Line(arcGeo, arcMat);
     studentGroup.add(arcLine);
 
@@ -278,20 +572,25 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
 
     const animate = () => {
       const elapsed = clock.getElapsedTime();
-      holoMat.uniforms.uTime.value = elapsed;
+      holoSkinMat.uniforms.uTime.value = elapsed;
       ghostMat.uniforms.uTime.value = elapsed;
+      batMat.uniforms.uTime.value = elapsed;
 
       const {
         pose: p,
+        proportions: prop,
         ghostPose: gp,
         jointTiers: tiers,
         rearLoadPct: rPct,
         frontLoadPct: fPct,
         handedness: hand,
+        transparentBg,
       } = liveDataRef.current;
 
+      renderer.setClearColor(0x050914, transparentBg ? 0 : 1);
+
       // Update camera from orbit
-      const dist = compact ? 3.2 : 3.0;
+      const dist = compact ? 3.25 : 3.05;
       const { yaw, pitch } = orbitRef.current;
       camera.position.set(
         Math.sin(yaw) * Math.cos(pitch) * dist,
@@ -300,22 +599,45 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
       );
       camera.lookAt(0, 0.92, 0);
 
-      // Update anatomical head, neck, ribcage, pelvis
-      const head = p.joints[0];
-      headMesh.position.set(head.x, head.y, head.z);
-      positionLimbMesh(neckMesh, p.shoulderMid, { x: head.x, y: head.y - 0.08, z: head.z });
-      positionLimbMesh(ribcageMesh, p.spineMid, p.shoulderMid);
-      positionLimbMesh(pelvisMesh, p.pelvisMid, p.spineMid);
+      // Rotate floor scanner rings gently
+      outerScanRing.rotation.z = elapsed * 0.2;
+      innerScanRing.rotation.z = -elapsed * 0.35;
 
-      // Update limbs
+      // Sculpted Head, Neck, Torso, Shoulders, Hands & Cleats fitted to athlete proportions
+      const head = p.joints[0];
+      headPart.position.set(head.x, head.y, head.z);
+      headPart.scale.setScalar(prop.headScale);
+      orientBetweenPoints(neckPart, p.shoulderMid, { x: head.x, y: head.y - 0.08, z: head.z });
+
+      const torsoScaleX = prop.shoulderRadius / 0.172;
+      const torsoScaleZ = prop.hipRadius / 0.135;
+      orientBetweenPoints(torsoPart, p.pelvisMid, p.shoulderMid, torsoScaleX, torsoScaleZ);
+      // Orient torso chest yaw toward actual shoulder line
+      const shYaw = Math.atan2(p.joints[12].z - p.joints[11].z, p.joints[12].x - p.joints[11].x);
+      torsoPart.rotateY(-shYaw * 0.45);
+
+      leftDeltoid.position.set(p.joints[11].x, p.joints[11].y, p.joints[11].z);
+      rightDeltoid.position.set(p.joints[12].x, p.joints[12].y, p.joints[12].z);
+      leftHand.position.set(p.joints[15].x, p.joints[15].y, p.joints[15].z);
+      rightHand.position.set(p.joints[16].x, p.joints[16].y, p.joints[16].z);
+      leftCleat.position.set(p.joints[27].x, Math.max(0.03, p.joints[27].y - 0.02), p.joints[27].z + 0.03);
+      rightCleat.position.set(p.joints[28].x, Math.max(0.03, p.joints[28].y - 0.02), p.joints[28].z + 0.03);
+
+      // Sculpted muscular limbs
       ANATOMICAL_LIMBS.forEach((l, idx) => {
-        positionLimbMesh(limbMeshes[idx], p.joints[l.a], p.joints[l.b]);
+        orientBetweenPoints(
+          limbParts[idx],
+          p.joints[l.b],
+          p.joints[l.a],
+          prop.limbThicknessScale,
+          prop.limbThicknessScale
+        );
       });
 
-      // Update bat or release arc
+      // Holographic Bat or Release Arc
       if (p.batSegment) {
         batMesh.visible = true;
-        positionLimbMesh(batMesh, p.batSegment.handle, p.batSegment.tip);
+        orientBetweenPoints(batMesh, p.batSegment.handle, p.batSegment.tip);
       } else {
         batMesh.visible = false;
       }
@@ -327,61 +649,97 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
         arcLine.visible = false;
       }
 
-      // Internal kinetic energy path: rear ankle -> rear knee -> rear hip -> pelvis -> spine -> shoulders -> hands
-      const isR = hand === 'R';
-      const chainPts = [
-        p.joints[isR ? 28 : 27],
-        p.joints[isR ? 26 : 25],
-        p.joints[isR ? 24 : 23],
-        p.pelvisMid,
-        p.spineMid,
-        p.shoulderMid,
-        p.joints[isR ? 14 : 13],
-        p.joints[isR ? 16 : 15],
-      ].map((v) => new THREE.Vector3(v.x, v.y, v.z));
-      energyLineGeo.setFromPoints(chainPts);
+      // Internal Anatomical Kinetic Chain (Spine Nodes + Branching Filaments + Streaming Particles)
+      const kinetic = sampleKineticPathPoints(p, hand);
+      const spineVecs = kinetic.primarySpine.map((v) => new THREE.Vector3(v.x, v.y, v.z));
+      const spineCurve = new THREE.CatmullRomCurve3(spineVecs);
+      const sampledSpine = spineCurve.getPoints(32);
+      spineLineGeo.setFromPoints(sampledSpine);
 
-      // Color kinetic line by worst active zone so power leaks glow unmistakably
+      for (let i = 0; i < spineNodeCount; i++) {
+        const u = i / (spineNodeCount - 1);
+        const pt = spineCurve.getPoint(u);
+        spineNodes[i].position.copy(pt);
+        const nodePulse = 0.75 + 0.45 * Math.sin(elapsed * 6 - u * 8);
+        spineNodes[i].scale.setScalar(nodePulse);
+      }
+
+      kinetic.secondaryBranches.forEach((branch, idx) => {
+        const bVecs = branch.map((v) => new THREE.Vector3(v.x, v.y, v.z));
+        const bCurve = new THREE.CatmullRomCurve3(bVecs);
+        branchLines[idx].geo.setFromPoints(bCurve.getPoints(16));
+      });
+
+      // Stream luminous energy particles along the spine and branches
+      const posAttr = particleGeo.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < particleCount; i++) {
+        const u = ((i / particleCount) + elapsed * 0.42) % 1;
+        const pt = spineCurve.getPoint(u);
+        const jitterX = Math.sin(elapsed * 4 + i * 1.7) * 0.045;
+        const jitterZ = Math.cos(elapsed * 3.5 + i * 2.1) * 0.045;
+        posAttr.setXYZ(i, pt.x + jitterX, pt.y, pt.z + jitterZ);
+      }
+      posAttr.needsUpdate = true;
+
+      // Color internal spine network dynamically by worst active power tier (matches reference glow!)
       const tierRank: Record<PowerTier, number> = { red: 3, orange: 2, yellow: 1, green: 0 };
       const worstTier = zones.reduce<PowerTier>(
         (worst, z) => (tierRank[tiers[z]] > tierRank[worst] ? tiers[z] : worst),
         'green'
       );
-      energyLineMat.color.set(POWER_TIER_COLORS[worstTier].hex);
+      const chainHex =
+        worstTier === 'green'
+          ? '#34d399'
+          : worstTier === 'yellow'
+            ? '#fbbf24'
+            : worstTier === 'orange'
+              ? '#fb923c'
+              : '#ff4d4d';
+      primaryChainMat.color.set(chainHex);
+      branchChainMat.color.set(chainHex);
+      particleMat.color.set(worstTier === 'green' ? '#67f3ff' : chainHex);
 
-      // Update joint halos with subtle pulse
-      const pulse = 0.88 + 0.22 * Math.sin(elapsed * 5);
+      // Update multi-layer joint power-loss cores
+      const pulse = 0.88 + 0.22 * Math.sin(elapsed * 5.2);
       for (const z of zones) {
         const anchor = getZoneAnchorPosition(p, z, hand);
-        const halo = haloMeshes[z];
-        halo.position.set(anchor.x, anchor.y, anchor.z);
+        const { core, aura } = haloGroups[z];
+        core.position.set(anchor.x, anchor.y, anchor.z);
+        aura.position.set(anchor.x, anchor.y, anchor.z);
         const tier = tiers[z];
-        const scaleMult = tier === 'red' ? 1.45 : tier === 'orange' ? 1.25 : tier === 'yellow' ? 1.05 : 0.85;
-        halo.scale.setScalar(scaleMult * pulse);
-        (halo.material as THREE.MeshBasicMaterial).color.set(POWER_TIER_COLORS[tier].hex);
+        const scaleMult = tier === 'red' ? 1.48 : tier === 'orange' ? 1.28 : tier === 'yellow' ? 1.06 : 0.85;
+        core.scale.setScalar(scaleMult * (0.95 + 0.1 * Math.sin(elapsed * 7)));
+        aura.scale.setScalar(scaleMult * pulse);
+        (core.material as THREE.MeshBasicMaterial).color.set(POWER_TIER_COLORS[tier].hex);
+        (aura.material as THREE.MeshBasicMaterial).color.set(POWER_TIER_COLORS[tier].hex);
       }
 
-      // Update ground weight-load rings
+      // Ground weight-load rings
+      const isR = hand === 'R';
       const rearAnkle = p.joints[isR ? 28 : 27];
       const leadAnkle = p.joints[isR ? 27 : 28];
       rearFootRing.position.set(rearAnkle.x, 0.015, rearAnkle.z);
-      rearFootRing.scale.setScalar(0.6 + (rPct / 100) * 1.15);
+      rearFootRing.scale.setScalar(0.55 + (rPct / 100) * 1.25);
       frontFootRing.position.set(leadAnkle.x, 0.015, leadAnkle.z);
-      frontFootRing.scale.setScalar(0.6 + (fPct / 100) * 1.15);
+      frontFootRing.scale.setScalar(0.55 + (fPct / 100) * 1.25);
 
-      // Update Pro Ghost overlay
+      // Gold Pro Ghost overlay
       if (gp) {
         ghostGroup.visible = true;
         ghostHead.position.set(gp.joints[0].x, gp.joints[0].y, gp.joints[0].z);
-        positionLimbMesh(ghostTorso, gp.pelvisMid, gp.shoulderMid);
+        orientBetweenPoints(ghostTorso, gp.pelvisMid, gp.shoulderMid, torsoScaleX, torsoScaleZ);
         ANATOMICAL_LIMBS.forEach((l, idx) => {
-          positionLimbMesh(ghostLimbs[idx], gp.joints[l.a], gp.joints[l.b]);
+          orientBetweenPoints(ghostLimbs[idx], gp.joints[l.b], gp.joints[l.a], 0.9, 0.9);
         });
       } else {
         ghostGroup.visible = false;
       }
 
-      renderer.render(scene, camera);
+      if (composer && !transparentBg) {
+        composer.render();
+      } else {
+        renderer.render(scene, camera);
+      }
       rafId = requestAnimationFrame(animate);
     };
     rafId = requestAnimationFrame(animate);
@@ -393,6 +751,7 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      composer?.setSize(w, h);
     };
     window.addEventListener('resize', handleResize);
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null;
@@ -408,6 +767,7 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
         if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
         else if (mat) mat.dispose();
       });
+      composer?.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
@@ -426,20 +786,10 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
     ctx.clearRect(0, 0, w, h);
 
     const grad = ctx.createRadialGradient(w / 2, h / 2, 20, w / 2, h / 2, w * 0.55);
-    grad.addColorStop(0, '#0a1f44');
+    grad.addColorStop(0, '#0a224d');
     grad.addColorStop(1, '#050914');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
-
-    // Perspective floor grid
-    ctx.strokeStyle = 'rgba(0, 229, 255, 0.14)';
-    ctx.lineWidth = 1;
-    for (let gx = 40; gx < w; gx += 48) {
-      ctx.beginPath();
-      ctx.moveTo(gx, h * 0.88);
-      ctx.lineTo(w / 2 + (gx - w / 2) * 0.5, h * 0.65);
-      ctx.stroke();
-    }
 
     const toScreen = (v: Vec3) => ({
       x: w / 2 + v.x * 165,
@@ -451,8 +801,8 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
       ctx.globalAlpha = alpha;
       ctx.strokeStyle = stroke;
       ctx.shadowColor = stroke;
-      ctx.shadowBlur = 16;
-      ctx.lineWidth = 10;
+      ctx.shadowBlur = 18;
+      ctx.lineWidth = 11;
       ctx.lineCap = 'round';
       for (const limb of ANATOMICAL_LIMBS) {
         const a = toScreen(p.joints[limb.a]);
@@ -464,7 +814,7 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
       }
       const sh = toScreen(p.shoulderMid);
       const pv = toScreen(p.pelvisMid);
-      ctx.lineWidth = 22;
+      ctx.lineWidth = 24;
       ctx.beginPath();
       ctx.moveTo(sh.x, sh.y);
       ctx.lineTo(pv.x, pv.y);
@@ -473,61 +823,27 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
       const hd = toScreen(p.joints[0]);
       ctx.fillStyle = stroke;
       ctx.beginPath();
-      ctx.arc(hd.x, hd.y, 16, 0, Math.PI * 2);
+      ctx.arc(hd.x, hd.y, 17, 0, Math.PI * 2);
       ctx.fill();
-
-      // Bat or release arc
-      if (p.batSegment) {
-        const bh = toScreen(p.batSegment.handle);
-        const bt = toScreen(p.batSegment.tip);
-        ctx.lineWidth = 5;
-        ctx.beginPath();
-        ctx.moveTo(bh.x, bh.y);
-        ctx.lineTo(bt.x, bt.y);
-        ctx.stroke();
-      }
       ctx.restore();
     };
 
     if (ghostPose) drawPose(ghostPose, '#FDE68A', 0.35);
-    drawPose(pose, '#38E8FF', 0.92);
+    drawPose(pose, '#58F2FF', 0.92);
 
-    // Weight-load foot rings
-    const isR = handedness === 'R';
-    const rearFoot = toScreen(pose.joints[isR ? 28 : 27]);
-    const leadFoot = toScreen(pose.joints[isR ? 27 : 28]);
+    const kinetic = sampleKineticPathPoints(pose, handedness);
     ctx.save();
-    ctx.strokeStyle = '#00E5FF';
+    ctx.strokeStyle = '#FB923C';
+    ctx.shadowColor = '#FB923C';
+    ctx.shadowBlur = 14;
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.ellipse(rearFoot.x, rearFoot.y + 4, 14 + (rearLoadPct / 100) * 20, 6, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.strokeStyle = '#22C55E';
-    ctx.beginPath();
-    ctx.ellipse(leadFoot.x, leadFoot.y + 4, 14 + (frontLoadPct / 100) * 20, 6, 0, 0, Math.PI * 2);
+    kinetic.primarySpine.map(toScreen).forEach((pt, idx) =>
+      idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)
+    );
     ctx.stroke();
     ctx.restore();
 
-    // Internal kinetic pathway spine
-    const chain = [
-      pose.joints[isR ? 28 : 27],
-      pose.joints[isR ? 24 : 23],
-      pose.pelvisMid,
-      pose.spineMid,
-      pose.shoulderMid,
-      pose.joints[isR ? 16 : 15],
-    ].map(toScreen);
-    ctx.save();
-    ctx.strokeStyle = '#F97316';
-    ctx.shadowColor = '#F97316';
-    ctx.shadowBlur = 12;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    chain.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
-    ctx.stroke();
-    ctx.restore();
-
-    // Draw Green/Yellow/Orange/Red joint power halos
     const zones: JointZoneId[] = ['rearHip', 'pelvisCore', 'frontKnee', 'shoulders', 'handsArm'];
     for (const z of zones) {
       const pt = toScreen(getZoneAnchorPosition(pose, z, handedness));
@@ -541,7 +857,7 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
       ctx.fill();
       ctx.restore();
     }
-  }, [webglOk, pose, ghostPose, jointTiers, handedness, rearLoadPct, frontLoadPct]);
+  }, [webglOk, pose, ghostPose, jointTiers, handedness]);
 
   const handlePointerDown = (e: React.PointerEvent) => {
     orbitRef.current.dragging = true;
@@ -569,16 +885,51 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerLeave={handlePointerUp}
-      className="relative w-full h-full min-h-[340px] cursor-grab active:cursor-grabbing overflow-hidden bg-[#050914]"
+      className="relative w-full h-full min-h-[380px] cursor-grab active:cursor-grabbing overflow-hidden bg-[#040812]"
     >
-      {/* Subtle sci-fi volumetric glow backdrop */}
+      {/* Atmospheric Volumetric Cyan Backdrop */}
       <div
         className="pointer-events-none absolute inset-0"
         style={{
           background:
-            'radial-gradient(circle at 50% 45%, rgba(0, 229, 255, 0.16) 0%, rgba(11, 24, 54, 0.35) 38%, rgba(5, 9, 20, 0.98) 78%)',
+            'radial-gradient(ellipse at 50% 44%, rgba(0, 229, 255, 0.22) 0%, rgba(12, 34, 78, 0.42) 34%, rgba(4, 8, 18, 0.98) 76%)',
         }}
       />
+
+      {/* Real-Video Athlete Digitalization Layer (turns actual recorded video into glowing cyan X-ray silhouette!) */}
+      {hasRealVideoBackdrop && videoUrl && (
+        <video
+          ref={bgVideoRef}
+          src={videoUrl}
+          crossOrigin="anonymous"
+          muted
+          playsInline
+          style={{
+            opacity: videoDigitalizeBlend,
+            filter:
+              'grayscale(100%) contrast(160%) brightness(82%) sepia(100%) hue-rotate(162deg) saturate(420%)',
+          }}
+          className="pointer-events-none absolute inset-0 w-full h-full object-contain mix-blend-screen z-[5]"
+        />
+      )}
+
+      {/* Subtle Sci-Fi Scanline Overlay */}
+      <div
+        className="pointer-events-none absolute inset-0 z-[15] opacity-20"
+        style={{
+          backgroundImage:
+            'repeating-linear-gradient(0deg, rgba(0, 229, 255, 0.14) 0px, rgba(0, 229, 255, 0.14) 1px, transparent 1px, transparent 4px)',
+        }}
+      />
+
+      {/* Corner Targeting Reticles */}
+      <div className="pointer-events-none absolute inset-3 z-[16]">
+        <div className="absolute top-0 left-0 w-5 h-5 border-t-2 border-l-2 border-cyan-400/50" />
+        <div className="absolute top-0 right-0 w-5 h-5 border-t-2 border-r-2 border-cyan-400/50" />
+        <div className="absolute bottom-0 left-0 w-5 h-5 border-b-2 border-l-2 border-cyan-400/50" />
+        <div className="absolute bottom-0 right-0 w-5 h-5 border-b-2 border-r-2 border-cyan-400/50" />
+      </div>
+
       {webglOk ? (
         <div ref={containerRef} className="relative z-10 w-full h-full" />
       ) : (

@@ -11,8 +11,22 @@ export interface HologramPose {
   spineMid: Vec3;
   pelvisMid: Vec3;
   shoulderMid: Vec3;
+  neckBase: Vec3;
   batSegment?: { handle: Vec3; tip: Vec3 };
   releaseArc?: Vec3[];
+}
+
+export interface AthleteProportions {
+  shoulderRadius: number;
+  waistRadius: number;
+  hipRadius: number;
+  headScale: number;
+  limbThicknessScale: number;
+}
+
+export interface KineticPathData {
+  primarySpine: Vec3[];
+  secondaryBranches: Vec3[][];
 }
 
 export const POWER_TIER_COLORS: Record<
@@ -21,28 +35,28 @@ export const POWER_TIER_COLORS: Record<
 > = {
   green: {
     hex: '#22C55E',
-    glow: 'rgba(34, 197, 94, 0.72)',
+    glow: 'rgba(34, 197, 94, 0.78)',
     label: 'Optimal Transfer',
     bgClass: 'bg-emerald-500/20 border-emerald-400/50',
     textClass: 'text-emerald-300',
   },
   yellow: {
     hex: '#EAB308',
-    glow: 'rgba(234, 179, 8, 0.72)',
+    glow: 'rgba(234, 179, 8, 0.78)',
     label: 'Minor Leak',
     bgClass: 'bg-amber-500/20 border-amber-400/50',
     textClass: 'text-amber-300',
   },
   orange: {
     hex: '#F97316',
-    glow: 'rgba(249, 115, 22, 0.78)',
+    glow: 'rgba(249, 115, 22, 0.85)',
     label: 'Moderate Power Loss',
     bgClass: 'bg-orange-500/20 border-orange-400/50',
     textClass: 'text-orange-300',
   },
   red: {
     hex: '#EF4444',
-    glow: 'rgba(239, 68, 68, 0.85)',
+    glow: 'rgba(239, 68, 68, 0.92)',
     label: 'Major Power Loss',
     bgClass: 'bg-red-500/20 border-red-400/50',
     textClass: 'text-red-300',
@@ -51,6 +65,14 @@ export const POWER_TIER_COLORS: Record<
 
 export function midpoint(a: Vec3, b: Vec3): Vec3 {
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 };
+}
+
+export function lerpVec3(a: Vec3, b: Vec3, t: number): Vec3 {
+  return {
+    x: a.x + (b.x - a.x) * t,
+    y: a.y + (b.y - a.y) * t,
+    z: a.z + (b.z - a.z) * t,
+  };
 }
 
 function makeNeutralStance(): Vec3[] {
@@ -89,10 +111,10 @@ export function landmarksToHologramPose(
       pelvisMid,
       shoulderMid,
       spineMid: midpoint(pelvisMid, shoulderMid),
+      neckBase: lerpVec3(shoulderMid, joints[0], 0.28),
     };
   }
 
-  // Normalize scale from 2D frame (0..1) + 3D depth z into ~1.72m upright athlete
   const ankleMinY = Math.max(raw[27]?.y ?? 0.88, raw[28]?.y ?? 0.88);
   const headY = raw[0]?.y ?? 0.22;
   const pixelHeight = Math.max(0.25, ankleMinY - headY);
@@ -104,13 +126,19 @@ export function landmarksToHologramPose(
     const p3 = frame?.landmarks3D?.[i];
     const x = Number.isFinite(p2.x) ? (p2.x - centerX) * scale : 0;
     const y = Number.isFinite(p2.y) ? Math.max(0.02, (ankleMinY - p2.y) * scale + 0.06) : 0.9;
-    const rawZ = p3 && Number.isFinite(p3.z) ? p3.z * 0.85 : Number.isFinite(p2.z) ? p2.z * scale * 0.65 : 0;
+    const rawZ =
+      p3 && Number.isFinite(p3.z)
+        ? p3.z * 0.9
+        : Number.isFinite(p2.z)
+          ? p2.z * scale * 0.68
+          : 0;
     return { x, y, z: rawZ };
   });
 
   const pelvisMid = midpoint(joints[23], joints[24]);
   const shoulderMid = midpoint(joints[11], joints[12]);
   const spineMid = midpoint(pelvisMid, shoulderMid);
+  const neckBase = lerpVec3(shoulderMid, joints[0], 0.28);
 
   let batSegment: { handle: Vec3; tip: Vec3 } | undefined;
   let releaseArc: Vec3[] | undefined;
@@ -122,7 +150,7 @@ export function landmarksToHologramPose(
     const dy = handle.y - elbowMid.y + 0.14;
     const dz = handle.z - elbowMid.z + 0.18;
     const len = Math.max(0.05, Math.hypot(dx, dy, dz));
-    const batLen = 0.84;
+    const batLen = 0.86;
     batSegment = {
       handle,
       tip: {
@@ -137,11 +165,91 @@ export function landmarksToHologramPose(
     releaseArc = [
       throwingHand,
       { x: throwingHand.x + dir * 0.36, y: throwingHand.y + 0.08, z: throwingHand.z + 0.12 },
-      { x: throwingHand.x + dir * 0.78, y: throwingHand.y + 0.02, z: throwingHand.z + 0.2 },
+      { x: throwingHand.x + dir * 0.82, y: throwingHand.y + 0.02, z: throwingHand.z + 0.22 },
     ];
   }
 
-  return { joints, pelvisMid, shoulderMid, spineMid, batSegment, releaseArc };
+  return { joints, pelvisMid, shoulderMid, spineMid, neckBase, batSegment, releaseArc };
+}
+
+/**
+ * Fits sculpted anatomical mesh radii directly to the individual athlete's real landmark spans
+ * and body mass so the digitalized hologram matches that specific player's build.
+ */
+export function computeAthleteProportions(
+  pose: HologramPose,
+  weightLbs = 175
+): AthleteProportions {
+  const shSpan = Math.hypot(
+    pose.joints[11].x - pose.joints[12].x,
+    pose.joints[11].z - pose.joints[12].z
+  );
+  const hipSpan = Math.hypot(
+    pose.joints[23].x - pose.joints[24].x,
+    pose.joints[23].z - pose.joints[24].z
+  );
+  const buildFactor = Math.max(0.84, Math.min(1.22, 0.72 + (weightLbs / 175) * 0.28));
+
+  const shoulderRadius = Math.max(0.145, Math.min(0.24, Math.max(0.165, shSpan * 0.56) * buildFactor));
+  const hipRadius = Math.max(0.115, Math.min(0.19, Math.max(0.13, hipSpan * 0.62) * buildFactor));
+  const waistRadius = Math.max(0.105, Math.min(0.175, (shoulderRadius * 0.42 + hipRadius * 0.58) * 0.92));
+
+  return {
+    shoulderRadius,
+    waistRadius,
+    hipRadius,
+    headScale: Math.max(0.92, Math.min(1.12, buildFactor * 0.98)),
+    limbThicknessScale: buildFactor,
+  };
+}
+
+/**
+ * Builds the internal anatomical kinetic-chain spine and branching energy pathways
+ * (modeled on glowing internal vascular/nervous filaments radiating power from ground to hands).
+ */
+export function sampleKineticPathPoints(
+  pose: HologramPose,
+  handedness: Handedness
+): KineticPathData {
+  const isR = handedness === 'R';
+  const rearAnkle = pose.joints[isR ? 28 : 27];
+  const rearKnee = pose.joints[isR ? 26 : 25];
+  const rearHip = pose.joints[isR ? 24 : 23];
+  const leadAnkle = pose.joints[isR ? 27 : 28];
+  const leadKnee = pose.joints[isR ? 25 : 26];
+  const leadHip = pose.joints[isR ? 23 : 24];
+  const rearShoulder = pose.joints[isR ? 12 : 11];
+  const leadShoulder = pose.joints[isR ? 11 : 12];
+  const rearElbow = pose.joints[isR ? 14 : 13];
+  const leadElbow = pose.joints[isR ? 13 : 14];
+  const rearWrist = pose.joints[isR ? 16 : 15];
+  const leadWrist = pose.joints[isR ? 15 : 16];
+
+  const lumbar = lerpVec3(pose.pelvisMid, pose.spineMid, 0.5);
+  const thoracic = lerpVec3(pose.spineMid, pose.shoulderMid, 0.55);
+
+  const primarySpine: Vec3[] = [
+    rearAnkle,
+    rearKnee,
+    rearHip,
+    pose.pelvisMid,
+    lumbar,
+    pose.spineMid,
+    thoracic,
+    pose.shoulderMid,
+    pose.neckBase,
+  ];
+
+  const secondaryBranches: Vec3[][] = [
+    // Lead-leg front-side block pathway
+    [pose.pelvisMid, leadHip, leadKnee, leadAnkle],
+    // Rear-arm power delivery filament
+    [thoracic, rearShoulder, rearElbow, rearWrist],
+    // Lead-arm stabilization filament
+    [thoracic, leadShoulder, leadElbow, leadWrist],
+  ];
+
+  return { primarySpine, secondaryBranches };
 }
 
 export function getZoneAnchorPosition(

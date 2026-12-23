@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
-import { Activity, CreditCard, Lock, ShieldCheck, Sparkles, UserCheck } from 'lucide-react';
+import { Activity, CreditCard, Lock, ShieldCheck } from 'lucide-react';
 import type { RegisterCoachInput } from '../../services/dataService';
 
 interface AuthScreenProps {
   isDemoMode: boolean;
-  onSignIn: (email: string, password: string) => Promise<void>;
+  onSignIn: (emailOrUsername: string, password: string) => Promise<void>;
   onRegisterCoach: (input: RegisterCoachInput) => Promise<void>;
 }
 
@@ -13,7 +13,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onSignIn,
   onRegisterCoach,
 }) => {
-  const [email, setEmail] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -30,7 +30,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setError(null);
     setBusy(true);
     try {
-      await onSignIn(email, password);
+      await onSignIn(identifier, password);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in.');
     } finally {
@@ -58,18 +58,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
   };
 
-  const quickDemo = async (demoEmail: string, demoPass: string) => {
-    setError(null);
-    setBusy(true);
-    try {
-      await onSignIn(demoEmail, demoPass);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Demo login failed.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <div className="min-h-screen flex items-center justify-center px-4 py-10 bg-[#050914] relative overflow-hidden">
       <div
@@ -89,7 +77,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             Diamond<span className="text-cyan-400">IQ</span>
           </h1>
           <p className="text-xs text-slate-400 max-w-sm mx-auto">
-            Baseball Hitting, Pitching & Catching S-Pen Video Lab · Real-Time Holographic Biomechanics · Virtual Coaching
+            Baseball Hitting, Pitching & Catching S-Pen Video Lab · Real-Time Digitalized Biomechanics · Virtual Coaching
           </p>
         </div>
 
@@ -98,15 +86,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-white flex items-center gap-2">
                 <Lock className="w-4 h-4 text-cyan-400" />
-                Coach & Student Sign In
+                Admin Coach & Athlete Sign In
               </h2>
-              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-slate-900 border border-slate-700 text-slate-300">
-                Invite-Only Roster
+              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-slate-900 border border-cyan-500/30 text-cyan-200">
+                Private Access
               </span>
             </div>
 
             <p className="text-xs text-slate-400">
-              Students & parents: enter the login email and password sent by your coach.
+              Coaches sign in with your Admin username or email. Students & parents: enter the login and password issued by your coach.
             </p>
 
             {error && (
@@ -117,16 +105,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
             <div className="space-y-3">
               <div>
-                <label htmlFor="login-email" className="text-xs font-semibold text-slate-300 block mb-1">
-                  Email
+                <label htmlFor="login-identifier" className="text-xs font-semibold text-slate-300 block mb-1">
+                  Username or Email
                 </label>
                 <input
-                  id="login-email"
-                  type="email"
+                  id="login-identifier"
+                  type="text"
+                  autoComplete="username"
                   required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@email.com"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  placeholder="Username or email"
                   className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400"
                 />
               </div>
@@ -138,6 +127,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 <input
                   id="login-password"
                   type="password"
+                  autoComplete="current-password"
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -156,7 +146,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </button>
 
             <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-2">
-              <span className="text-xs text-slate-400">Are you a baseball coach?</span>
+              <span className="text-xs text-slate-400">Are you another baseball coach?</span>
               <button
                 type="button"
                 onClick={() => {
@@ -264,50 +254,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               disabled={busy}
               className="w-full rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold py-2.5 text-sm transition"
             >
-              {isDemoMode ? 'Activate Coach Workspace (Demo)' : `Continue to Stripe (${plan})`}
+              {isDemoMode ? 'Activate Coach Workspace' : `Continue to Stripe (${plan})`}
             </button>
           </form>
-        )}
-
-        {/* Instant One-Tap Demo Launchers (shown only when running in Local Demo Mode) */}
-        {isDemoMode && (
-          <div className="hud-panel rounded-2xl p-4 space-y-2.5">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5" />
-              Instant Local Demo Mode (No Cloud Keys Needed Yet)
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => quickDemo('coach@diamondiq.app', 'coach123')}
-                className="rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 px-3 py-2 text-xs font-bold text-cyan-100 inline-flex items-center justify-center gap-1.5"
-              >
-                <UserCheck className="w-3.5 h-3.5" />
-                Demo Coach
-              </button>
-              <button
-                type="button"
-                onClick={() => quickDemo('marcus@diamondiq.app', 'marcus123')}
-                className="rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-200"
-              >
-                Demo Hitter (Marcus)
-              </button>
-              <button
-                type="button"
-                onClick={() => quickDemo('caleb@diamondiq.app', 'caleb123')}
-                className="rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-200"
-              >
-                Demo Pitcher (Caleb)
-              </button>
-              <button
-                type="button"
-                onClick={() => quickDemo('devon@diamondiq.app', 'devon123')}
-                className="rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-200"
-              >
-                Demo Catcher (Devon)
-              </button>
-            </div>
-          </div>
         )}
       </div>
     </div>

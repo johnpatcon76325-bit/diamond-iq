@@ -16,6 +16,13 @@ describe('LocalDemoService (Multi-Tenant & Closed Student Provisioning)', () => 
     );
   });
 
+  it('authenticates Admin Coach with username JohnnyBaseball and rejects wrong password', async () => {
+    await expect(service.signIn('JohnnyBaseball', 'WrongPass')).rejects.toThrow(/invalid/i);
+    const session = await service.signIn('JohnnyBaseball', 'CarJack1234');
+    expect(session.role).toBe('coach');
+    expect(session.displayName).toMatch(/Johnny/i);
+  });
+
   it('provisions student credentials as active coach and lets student sign in', async () => {
     await service.signIn('coach@diamondiq.app', 'coach123');
 
