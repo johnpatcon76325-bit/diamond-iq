@@ -559,15 +559,16 @@ export const VideoStudioTab: React.FC<VideoStudioTabProps> = ({
   const handleRunDeepAnalysis = async () => {
     if (!activeVideo) return;
     setAnalyzingPct(10);
-    setStatusMessage('Extracting 3D body landmarks & computing weight transfer...');
+    setStatusMessage('Scanning video silhouette, 33 3D joints & weight transfer...');
     try {
       let frames = activeVideo.poseFrames;
-      if (!isSampleVideo && videoElRef.current && frames.length === 0) {
+      if (!isSampleVideo && videoElRef.current) {
         frames = await extractPoseFromVideo(
           videoElRef.current,
           activeVideo.trimStartSec,
           activeVideo.trimEndSec,
-          (pct) => setAnalyzingPct(pct)
+          (pct) => setAnalyzingPct(pct),
+          activeVideo.id
         );
       }
       const report = evaluateMechanics(

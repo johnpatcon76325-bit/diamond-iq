@@ -1,35 +1,70 @@
-import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
+import { FilesetResolver, PoseLandmarker, type PoseLandmarkerResult } from '@mediapipe/tasks-vision';
 import type { Landmark3D, PoseFrame } from '../types/domain';
 import { smoothPoseFrames } from './scoring';
+import { saveSilhouetteMasks, type SilhouetteMaskFrame } from './segmentationMaskStore';
 
 let cachedLandmarker: PoseLandmarker | null = null;
 // Monotonically increasing timestamp across ALL MediaPipe VIDEO calls in the browser session
 let globalLastTimestampMs = 0;
 
+const WASM_ROOT =
+  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22-rc.20250304/wasm';
+const FULL_MODEL_URL =
+  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
+
 async function getPoseLandmarker(): Promise<PoseLandmarker> {
   if (cachedLandmarker) return cachedLandmarker;
-  const vision = await FilesetResolver.forVisionTasks(
-    'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22-rc.20250304/wasm'
-  );
-  // Use pose_landmarker_full (far higher joint precision & stability than lite on real athletic video)
-  cachedLandmarker = await PoseLandmarker.createFromOptions(vision, {
-    baseOptions: {
-      modelAssetPath:
-        'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task',
-      delegate: 'GPU',
-    },
-    runningMode: 'VIDEO',
-    numPoses: 1,
-    minPoseDetectionConfidence: 0.5,
-    minPosePresenceConfidence: 0.5,
-    minTrackingConfidence: 0.5,
-  });
+  const vision = await FilesetResolver.forVisionTasks(WASM_ROOT);
+  const createWithDelegate = (delegate: 'GPU' | 'CPU') =>
+    PoseLandmarker.createFromOptions(vision, {
+      baseOptions: {
+        modelAssetPath: FULL_MODEL_URL,
+        delegate,
+      },
+      runningMode: 'VIDEO',
+      numPoses: 3, // Detect up to 3 people so we stay locked on the athlete (not catcher/umpire)
+      minPoseDetectionConfidence: 0.45,
+      minPosePresenceConfidence: 0.45,
+      minTrackingConfidence: 0.45,
+      outputSegmentationMasks: true, // Pixel-exact athlete silhouette cutout for 1:1 digitalization
+    });
+
+  try {
+    cachedLandmarker = await createWithDelegate('GPU');
+  } catch {
+    cachedLandmarker = await createWithDelegate('CPU');
+  }
   return cachedLandmarker;
 }
 
 function seekVideo(videoEl: HTMLVideoElement, timeSec: number): Promise<void> {
+  const waitPaintedFrame = () =>
+    new Promise<void>((res) => {
+      const anyVid = videoEl as HTMLVideoElement & {
+        requestVideoFrameCallback?: (cb: () => void) => number;
+      };
+      if (typeof anyVid.requestVideoFrameCallback === 'function') {
+        let done = false;
+        const t = setTimeout(() => {
+          if (!done) {
+            done = true;
+            res();
+          }
+        }, 120);
+        anyVid.requestVideoFrameCallback(() => {
+          if (!done) {
+            done = true;
+            clearTimeout(t);
+            res();
+          }
+        });
+      } else {
+        requestAnimationFrame(() => requestAnimationFrame(() => res()));
+      }
+    });
+
   if (Math.abs(videoEl.currentTime - timeSec) < 0.002 && videoEl.readyState >= 2) {
-    return Promise.resolve();
+    return waitPaintedFrame();
   }
   return new Promise((resolve) => {
     let settled = false;
@@ -39,7 +74,7 @@ function seekVideo(videoEl: HTMLVideoElement, timeSec: number): Promise<void> {
       clearTimeout(timer);
       videoEl.removeEventListener('seeked', finish);
       videoEl.removeEventListener('error', finish);
-      resolve();
+      waitPaintedFrame().then(resolve);
     };
     const timer = setTimeout(finish, 2500);
     videoEl.addEventListener('seeked', finish, { once: true });
@@ -56,7 +91,76 @@ function averageCoreVisibility(lms: Landmark3D[]): number {
 }
 
 /**
- * Removes wild single-frame outlier jumps (e.g., MediaPipe snapping briefly to a background fan)
+ * Selects the primary athlete among up to 3 detected people in frame (e.g. batter vs catcher/umpire).
+ * Strongly favors temporal continuity with the previously tracked pelvis once locked, plus
+ * foreground height and visibility.
+ */
+function pickPrimaryAthleteIndex(
+  result: PoseLandmarkerResult,
+  prevPelvis: { x: number; y: number } | null
+): number {
+  const candidates = result.landmarks ?? [];
+  if (candidates.length <= 1) return 0;
+
+  let bestIdx = 0;
+  let bestScore = -Infinity;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const raw = candidates[i];
+    if (!raw || raw.length < 29) continue;
+    const pelvisX = ((raw[23]?.x ?? 0.5) + (raw[24]?.x ?? 0.5)) / 2;
+    const pelvisY = ((raw[23]?.y ?? 0.5) + (raw[24]?.y ?? 0.5)) / 2;
+    const headY = raw[0]?.y ?? 0.2;
+    const footY = Math.max(raw[27]?.y ?? 0.8, raw[28]?.y ?? 0.8);
+    const bodyHeight = Math.max(0.05, footY - headY);
+    const centerDist = Math.hypot(pelvisX - 0.5, pelvisY - 0.55);
+
+    let visSum = 0;
+    for (const k of [0, 11, 12, 23, 24, 25, 26, 27, 28]) visSum += raw[k]?.visibility ?? 0.5;
+    const avgVis = visSum / 9;
+
+    const continuity = prevPelvis
+      ? Math.max(0, 1 - Math.hypot(pelvisX - prevPelvis.x, pelvisY - prevPelvis.y) * 3.2) * 2.2
+      : (1 - centerDist) * 0.9;
+
+    const score = continuity + bodyHeight * 1.8 + avgVis * 0.8;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+
+  return bestIdx;
+}
+
+/**
+ * Downsamples a MediaPipe Float32 segmentation mask to a compact 160xH Uint8Array
+ * so 60-90 frames take ~1 MB RAM and render cleanly at 60fps.
+ */
+function downsampleMask(
+  src: Float32Array,
+  srcW: number,
+  srcH: number,
+  targetW = 160
+): { width: number; height: number; alpha: Uint8Array } {
+  const w = Math.min(targetW, Math.max(32, srcW));
+  const h = Math.max(24, Math.round((w * srcH) / Math.max(1, srcW)));
+  const alpha = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const sy = Math.min(srcH - 1, Math.floor((y / h) * srcH));
+    const srcRow = sy * srcW;
+    const dstRow = y * w;
+    for (let x = 0; x < w; x++) {
+      const sx = Math.min(srcW - 1, Math.floor((x / w) * srcW));
+      const v = src[srcRow + sx];
+      alpha[dstRow + x] = v <= 0 ? 0 : v >= 1 ? 255 : Math.round(v * 255);
+    }
+  }
+  return { width: w, height: h, alpha };
+}
+
+/**
+ * Removes wild single-frame outlier jumps (e.g., snapping briefly to a background spectator)
  * by clamping sudden > 22% frame-width pelvis teleports back toward the tracked athlete.
  */
 function suppressOutlierJumps(frames: PoseFrame[]): PoseFrame[] {
@@ -72,11 +176,11 @@ function suppressOutlierJumps(frames: PoseFrame[]): PoseFrame[] {
     const jump = Math.hypot(currPelvisX - prevPelvisX, currPelvisY - prevPelvisY);
 
     if (jump > 0.22 && averageCoreVisibility(curr.landmarks2D) < 0.72) {
-      // Hold previous athlete pose with updated timestamp rather than snapping to crowd
       out.push({
         timeSec: curr.timeSec,
         landmarks2D: prev.landmarks2D,
         landmarks3D: prev.landmarks3D,
+        videoAspect: curr.videoAspect,
       });
     } else {
       out.push(curr);
@@ -86,14 +190,15 @@ function suppressOutlierJumps(frames: PoseFrame[]): PoseFrame[] {
 }
 
 /**
- * Extracts 33 2D + 3D landmarks from a real video element across [trimStartSec, trimEndSec]
- * using MediaPipe PoseLandmarker Full (clamped <= 10s, outlier-filtered & One-Euro smoothed).
+ * Extracts 33 2D + metric 3D landmarks AND pixel-exact body segmentation masks from a real video
+ * across [trimStartSec, trimEndSec] using MediaPipe PoseLandmarker Full.
  */
 export async function extractPoseFromVideo(
   videoEl: HTMLVideoElement,
   trimStartSec: number,
   trimEndSec: number,
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  clipId?: string
 ): Promise<PoseFrame[]> {
   const landmarker = await getPoseLandmarker();
   const safeStart = Math.max(0, Number.isFinite(trimStartSec) ? trimStartSec : 0);
@@ -101,40 +206,92 @@ export async function extractPoseFromVideo(
   const safeEnd = Math.min(rawDur, safeStart + 10, Math.max(safeStart + 0.2, trimEndSec));
   const windowSec = Math.max(0.2, safeEnd - safeStart);
   const fps = windowSec > 5 ? 16 : 24;
-  const totalSteps = Math.max(10, Math.min(180, Math.round(windowSec * fps)));
+  const totalSteps = Math.max(12, Math.min(180, Math.round(windowSec * fps)));
 
   const wasPaused = videoEl.paused;
   const prevTime = videoEl.currentTime;
   videoEl.pause();
 
+  const srcW = videoEl.videoWidth || 960;
+  const srcH = videoEl.videoHeight || 540;
+  const videoAspect = srcW / Math.max(1, srcH);
+
+  // Draw each seeked frame into an offscreen canvas so MediaPipe always reads a freshly decoded frame
+  const workW = Math.min(960, srcW);
+  const workH = Math.max(180, Math.round((workW * srcH) / Math.max(1, srcW)));
+  const workCanvas = document.createElement('canvas');
+  workCanvas.width = workW;
+  workCanvas.height = workH;
+  const workCtx = workCanvas.getContext('2d');
+
   const frames: PoseFrame[] = [];
+  const masks: SilhouetteMaskFrame[] = [];
+  let prevPelvis: { x: number; y: number } | null = null;
 
   for (let i = 0; i < totalSteps; i++) {
     const t = safeStart + (i / Math.max(1, totalSteps - 1)) * windowSec;
     await seekVideo(videoEl, t);
     globalLastTimestampMs = Math.max(globalLastTimestampMs + 33, Math.round(performance.now()));
 
-    const result = landmarker.detectForVideo(videoEl, globalLastTimestampMs);
-    const lms2D: Landmark3D[] = (result.landmarks?.[0] ?? []).map((p) => ({
-      x: p.x,
-      y: p.y,
-      z: p.z,
-      visibility: p.visibility ?? 0.85,
-    }));
-    const lms3D: Landmark3D[] = (result.worldLandmarks?.[0] ?? lms2D).map((p) => ({
-      x: p.x,
-      y: p.y,
-      z: p.z,
-      visibility: p.visibility ?? 0.85,
-    }));
-
-    if (lms2D.length === 33) {
-      frames.push({
-        timeSec: Number(t.toFixed(3)),
-        landmarks2D: lms2D,
-        landmarks3D: lms3D,
-      });
+    let inputSource: HTMLCanvasElement | HTMLVideoElement = videoEl;
+    if (workCtx && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+      workCtx.drawImage(videoEl, 0, 0, workW, workH);
+      inputSource = workCanvas;
     }
+
+    const result = landmarker.detectForVideo(inputSource, globalLastTimestampMs);
+    try {
+      const bestIdx = pickPrimaryAthleteIndex(result, prevPelvis);
+      const raw2D = result.landmarks?.[bestIdx] ?? [];
+      const raw3D = result.worldLandmarks?.[bestIdx] ?? raw2D;
+
+      const lms2D: Landmark3D[] = raw2D.map((p) => ({
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        visibility: p.visibility ?? 0.85,
+      }));
+      const lms3D: Landmark3D[] = raw3D.map((p) => ({
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        visibility: p.visibility ?? 0.85,
+      }));
+
+      if (lms2D.length === 33) {
+        const px = ((lms2D[23]?.x ?? 0.5) + (lms2D[24]?.x ?? 0.5)) / 2;
+        const py = ((lms2D[23]?.y ?? 0.5) + (lms2D[24]?.y ?? 0.5)) / 2;
+        prevPelvis = { x: px, y: py };
+
+        const timeSec = Number(t.toFixed(3));
+        frames.push({
+          timeSec,
+          landmarks2D: lms2D,
+          landmarks3D: lms3D,
+          videoAspect,
+        });
+
+        // Capture pixel-exact silhouette mask for this athlete
+        const rawMask = result.segmentationMasks?.[bestIdx] ?? result.segmentationMasks?.[0];
+        if (rawMask && rawMask.width > 0 && rawMask.height > 0) {
+          const f32 = rawMask.getAsFloat32Array();
+          const compact = downsampleMask(f32, rawMask.width, rawMask.height, 160);
+          masks.push({ timeSec, ...compact });
+        }
+      }
+    } finally {
+      // CRITICAL: always close MediaPipe MPMask objects to avoid GPU/WASM memory leaks
+      if (result.segmentationMasks) {
+        for (const m of result.segmentationMasks) {
+          try {
+            m.close();
+          } catch {
+            // ignore already closed
+          }
+        }
+      }
+    }
+
     onProgress?.(Math.round(((i + 1) / totalSteps) * 100));
   }
 
@@ -143,5 +300,9 @@ export async function extractPoseFromVideo(
     videoEl.play().catch(() => undefined);
   }
 
-  return smoothPoseFrames(suppressOutlierJumps(frames), 0.55);
+  if (clipId && masks.length > 0) {
+    saveSilhouetteMasks(clipId, masks);
+  }
+
+  return smoothPoseFrames(suppressOutlierJumps(frames), 0.58);
 }

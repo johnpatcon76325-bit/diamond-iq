@@ -180,6 +180,7 @@ export function smoothPoseFrames(frames: PoseFrame[], alpha = 0.62): PoseFrame[]
       timeSec: curr.timeSec,
       landmarks2D: smoothList(prev.landmarks2D, curr.landmarks2D),
       landmarks3D: smoothList(prev.landmarks3D, curr.landmarks3D),
+      ...(curr.videoAspect ? { videoAspect: curr.videoAspect } : {}),
     });
   }
   return out;

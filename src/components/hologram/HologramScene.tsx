@@ -58,7 +58,9 @@ const HOLO_VERTEX = `
   varying vec3 vNormal;
   varying vec3 vViewPosition;
   varying vec3 vWorldPos;
+  varying vec2 vUv;
   void main() {
+    vUv = uv;
     vNormal = normalize(normalMatrix * normal);
     vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
     vViewPosition = -mvPosition.xyz;
@@ -75,20 +77,25 @@ const HOLO_FRAGMENT = `
   varying vec3 vNormal;
   varying vec3 vViewPosition;
   varying vec3 vWorldPos;
+  varying vec2 vUv;
   void main() {
     vec3 normal = normalize(vNormal);
     vec3 viewDir = normalize(vViewPosition);
     float ndotv = abs(dot(normal, viewDir));
-    float fresnel = pow(1.0 - ndotv, 2.35);
-    float innerEdge = pow(1.0 - ndotv, 5.0);
+    float fresnel = pow(1.0 - ndotv, 2.1);
+    float hotRim = pow(1.0 - ndotv, 4.4);
 
-    // Fine futuristic LIDAR scanlines + slow upward digitalization sweep
-    float fineScan = 0.90 + 0.10 * sin(vWorldPos.y * 78.0 - uTime * 3.8);
-    float sweepWave = smoothstep(0.92, 1.0, sin(vWorldPos.y * 2.8 - uTime * 1.4));
-    vec3 col = mix(uCoreColor, uRimColor, fresnel) * fineScan;
-    col += uRimColor * innerEdge * 0.55 + vec3(0.35, 0.92, 1.0) * sweepWave * 0.28;
+    // Fine organic anatomical geodesic grid lines (latitude + longitude topology mesh)
+    float gridU = smoothstep(0.91, 0.99, abs(sin(vUv.x * 3.14159 * 14.0)));
+    float gridV = smoothstep(0.92, 0.99, abs(sin(vUv.y * 3.14159 * 18.0)));
+    float geoGrid = max(gridU, gridV) * 0.42;
 
-    float alpha = clamp((0.14 + fresnel * 0.78 + sweepWave * 0.16) * uOpacity, 0.06, 0.96);
+    // Subtle upward holographic scanner pulse
+    float sweepWave = smoothstep(0.93, 1.0, sin(vWorldPos.y * 3.2 - uTime * 1.5));
+    vec3 col = mix(uCoreColor, uRimColor, fresnel);
+    col += uRimColor * (hotRim * 0.82 + geoGrid) + vec3(0.55, 0.98, 1.0) * sweepWave * 0.25;
+
+    float alpha = clamp((0.12 + fresnel * 0.8 + geoGrid * 0.32 + sweepWave * 0.14) * uOpacity, 0.05, 0.98);
     gl_FragColor = vec4(col, alpha);
   }
 `;
@@ -335,7 +342,7 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
     let composer: EffectComposer | null = null;
     try {
       const renderPass = new RenderPass(scene, camera);
-      const bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.72, 0.55, 0.22);
+      const bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.95, 0.62, 0.16);
       composer = new EffectComposer(renderer);
       composer.addPass(renderPass);
       composer.addPass(bloomPass);
@@ -369,12 +376,12 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
     scene.add(outerScanRing, innerScanRing);
 
     // Materials: Dual-pass sculpted Fresnel skin + fine holographic wireframe mesh overlay
-    const holoSkinMat = createHoloSkinMaterial('#07327d', '#58f2ff', 0.96);
+    const holoSkinMat = createHoloSkinMaterial('#042258', '#68f8ff', 0.98);
     const holoWireMat = new THREE.MeshBasicMaterial({
-      color: 0x38e8ff,
+      color: 0x38f6ff,
       wireframe: true,
       transparent: true,
-      opacity: 0.13,
+      opacity: 0.16,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -587,7 +594,7 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
         transparentBg,
       } = liveDataRef.current;
 
-      renderer.setClearColor(0x050914, transparentBg ? 0 : 1);
+      renderer.setClearColor(0x010713, transparentBg ? 0 : 1);
 
       // Update camera from orbit
       const dist = compact ? 3.25 : 3.05;

@@ -61,6 +61,7 @@ export interface PoseFrame {
   timeSec: number;
   landmarks2D: Landmark3D[];
   landmarks3D: Landmark3D[];
+  videoAspect?: number;
 }
 
 export interface WeightLoadPoint {

@@ -26,7 +26,75 @@ body {
 }
 
 .hud-glow-text {
-  text-shadow: 0 0 12px rgba(0, 229, 255, 0.45);
+  text-shadow: 0 0 12px rgba(0, 229, 255, 0.55);
+}
+
+/* Cinema-grade Sci-Fi Holographic Lab Surfaces (inspired by futuristic anatomical HUD) */
+.holo-lab-stage {
+  background:
+    radial-gradient(ellipse 65% 58% at 50% 48%, rgba(6, 54, 118, 0.34) 0%, rgba(2, 12, 30, 0.92) 55%, #010611 100%);
+  border: 1px solid rgba(56, 224, 255, 0.32);
+  box-shadow:
+    0 0 42px rgba(0, 212, 255, 0.14),
+    inset 0 0 36px rgba(0, 175, 255, 0.08);
+}
+
+.holo-grid-bg {
+  background-image:
+    linear-gradient(rgba(56, 224, 255, 0.07) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 224, 255, 0.07) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.holo-panel-glass {
+  background: linear-gradient(175deg, rgba(4, 17, 38, 0.88), rgba(2, 8, 20, 0.94));
+  border: 1px solid rgba(56, 224, 255, 0.28);
+  box-shadow:
+    0 0 22px rgba(0, 212, 255, 0.09),
+    inset 0 0 18px rgba(14, 116, 214, 0.08);
+  backdrop-filter: blur(8px);
+}
+
+@keyframes holo-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes holo-spin-rev {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes holo-pulse-ring {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.animate-holo-spin {
+  animation: holo-spin 22s linear infinite;
+  transform-origin: center;
+}
+
+.animate-holo-spin-rev {
+  animation: holo-spin-rev 15s linear infinite;
+  transform-origin: center;
+}
+
+.animate-holo-pulse {
+  animation: holo-pulse-ring 2.6s ease-in-out infinite;
 }
 
 input[type="range"].diamond-scrub {

@@ -9,9 +9,11 @@ import type {
   WeightLoadPoint,
 } from '../../types/domain';
 import { getSideIndices } from '../../biomechanics/scoring';
+import { findNearestSilhouetteMask } from '../../biomechanics/segmentationMaskStore';
 import { POWER_TIER_COLORS } from './hologramUtils';
 
 interface VideoDigitalizedStageProps {
+  clipId: string;
   videoUrl: string;
   currentTimeSec: number;
   frame?: PoseFrame;
@@ -19,18 +21,19 @@ interface VideoDigitalizedStageProps {
   activeWeight: WeightLoadPoint;
   activeJointTiers?: Record<JointZoneId, PowerTier>;
   handedness: Handedness;
-  xrayIntensity: number; // 0..1 (0 = subtle blue tint, 1 = deep X-ray hologram)
+  /** 0 = pure dark-void hologram (reference image style), 0.5 = subtle real-video X-Ray backdrop */
+  backdropBlend: number;
 }
 
-const LIMB_CAPSULES: { a: number; b: number; thickness: number }[] = [
-  { a: 11, b: 13, thickness: 18 },
-  { a: 13, b: 15, thickness: 14 },
-  { a: 12, b: 14, thickness: 18 },
-  { a: 14, b: 16, thickness: 14 },
-  { a: 23, b: 25, thickness: 26 },
-  { a: 25, b: 27, thickness: 19 },
-  { a: 24, b: 26, thickness: 26 },
-  { a: 26, b: 28, thickness: 19 },
+const LIMB_MESH_SEGMENTS: { a: number; b: number; radiusStart: number; radiusEnd: number }[] = [
+  { a: 11, b: 13, radiusStart: 12, radiusEnd: 9 },
+  { a: 13, b: 15, radiusStart: 9, radiusEnd: 6.5 },
+  { a: 12, b: 14, radiusStart: 12, radiusEnd: 9 },
+  { a: 14, b: 16, radiusStart: 9, radiusEnd: 6.5 },
+  { a: 23, b: 25, radiusStart: 17, radiusEnd: 12 },
+  { a: 25, b: 27, radiusStart: 12, radiusEnd: 7.5 },
+  { a: 24, b: 26, radiusStart: 17, radiusEnd: 12 },
+  { a: 26, b: 28, radiusStart: 12, radiusEnd: 7.5 },
 ];
 
 function getVideoDisplayRect(
@@ -55,12 +58,80 @@ function getVideoDisplayRect(
 }
 
 /**
- * 1:1 Pixel-Locked Live Athlete Digitalization Stage:
- * Projects the real video frame through a high-contrast electric-cyan X-Ray hologram filter
- * and locks anatomical holographic contours, fiery internal kinetic-chain pathways,
- * Green/Yellow/Orange/Red joint power halos, and floating callouts directly onto the actual player.
+ * Synthesizes a smooth soft-body silhouette alpha mask from 33 landmarks
+ * when MediaPipe segmentation masks are not cached in memory (e.g. after page reload).
+ */
+function buildFallbackBodyMask(
+  maskCanvas: HTMLCanvasElement,
+  lms: Landmark3D[],
+  w: number,
+  h: number
+): Uint8ClampedArray {
+  if (maskCanvas.width !== w || maskCanvas.height !== h) {
+    maskCanvas.width = w;
+    maskCanvas.height = h;
+  }
+  const mctx = maskCanvas.getContext('2d', { willReadFrequently: true });
+  if (!mctx) return new Uint8ClampedArray(w * h);
+  mctx.clearRect(0, 0, w, h);
+  mctx.filter = 'blur(3px)';
+  mctx.fillStyle = '#ffffff';
+  mctx.strokeStyle = '#ffffff';
+  mctx.lineCap = 'round';
+  mctx.lineJoin = 'round';
+
+  const px = (idx: number) => ({ x: (lms[idx]?.x ?? 0.5) * w, y: (lms[idx]?.y ?? 0.5) * h });
+  const nose = px(0);
+  const shL = px(11);
+  const shR = px(12);
+  const hipL = px(23);
+  const hipR = px(24);
+  const bodyH = Math.max(30, Math.max(px(27).y, px(28).y) - nose.y);
+  const sc = Math.max(0.35, Math.min(1.6, bodyH / 120));
+
+  // Torso polygon expanded slightly
+  mctx.beginPath();
+  mctx.moveTo(shL.x, shL.y);
+  mctx.lineTo(shR.x, shR.y);
+  mctx.lineTo(hipR.x, hipR.y);
+  mctx.lineTo(hipL.x, hipL.y);
+  mctx.closePath();
+  mctx.lineWidth = 10 * sc;
+  mctx.fill();
+  mctx.stroke();
+
+  // Head
+  mctx.beginPath();
+  mctx.arc(nose.x, nose.y, 8.5 * sc, 0, Math.PI * 2);
+  mctx.fill();
+
+  // Limbs
+  for (const seg of LIMB_MESH_SEGMENTS) {
+    const a = px(seg.a);
+    const b = px(seg.b);
+    mctx.lineWidth = ((seg.radiusStart + seg.radiusEnd) * 0.55) * sc;
+    mctx.beginPath();
+    mctx.moveTo(a.x, a.y);
+    mctx.lineTo(b.x, b.y);
+    mctx.stroke();
+  }
+  mctx.filter = 'none';
+
+  const img = mctx.getImageData(0, 0, w, h).data;
+  const out = new Uint8ClampedArray(w * h);
+  for (let i = 0; i < w * h; i++) out[i] = img[i * 4 + 3];
+  return out;
+}
+
+/**
+ * Cinema-grade 1:1 Real-Video Holographic Digitalization Stage:
+ * Isolates the real athlete directly from the video frame using MediaPipe segmentation masks,
+ * remaps their exact silhouette into glowing electric-cyan Fresnel rim + cobalt volumetric shading
+ * + internal Sobel edge contours, and locks geodesic wireframe mesh, luminous branching spinal
+ * energy pathways, Green/Yellow/Orange/Red power-loss hotspots, and ground-force rings onto them.
  */
 export const VideoDigitalizedStage: React.FC<VideoDigitalizedStageProps> = ({
+  clipId,
   videoUrl,
   currentTimeSec,
   frame,
@@ -68,17 +139,45 @@ export const VideoDigitalizedStage: React.FC<VideoDigitalizedStageProps> = ({
   activeWeight,
   activeJointTiers,
   handedness,
-  xrayIntensity,
+  backdropBlend,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const phaseAnimRef = useRef(0);
+  const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const holoCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fallbackMaskCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastProcessedRef = useRef<{ timeKey: number; ready: boolean }>({ timeKey: -1, ready: false });
+  const liveRef = useRef({
+    clipId,
+    currentTimeSec,
+    frame,
+    report,
+    activeWeight,
+    activeJointTiers,
+    handedness,
+    backdropBlend,
+  });
+  liveRef.current = {
+    clipId,
+    currentTimeSec,
+    frame,
+    report,
+    activeWeight,
+    activeJointTiers,
+    handedness,
+    backdropBlend,
+  };
 
-  // Keep underlying real video synced to exact scrub/play timestamp
+  // Reset processed cache when clip changes
+  useEffect(() => {
+    lastProcessedRef.current = { timeKey: -1, ready: false };
+  }, [clipId, videoUrl]);
+
+  // Keep hidden real <video> synced cleanly to exact playhead/scrub timestamp
   useEffect(() => {
     const vid = videoRef.current;
     if (!vid) return;
-    if (Math.abs(vid.currentTime - currentTimeSec) > 0.025) {
+    if (Math.abs(vid.currentTime - currentTimeSec) > 0.02) {
       vid.currentTime = currentTimeSec;
     }
   }, [currentTimeSec, videoUrl]);
@@ -87,10 +186,25 @@ export const VideoDigitalizedStage: React.FC<VideoDigitalizedStageProps> = ({
     const canvas = canvasRef.current;
     const vid = videoRef.current;
     if (!canvas) return;
+    if (!sampleCanvasRef.current) sampleCanvasRef.current = document.createElement('canvas');
+    if (!holoCanvasRef.current) holoCanvasRef.current = document.createElement('canvas');
+    if (!fallbackMaskCanvasRef.current) fallbackMaskCanvasRef.current = document.createElement('canvas');
+
     let raf = 0;
 
     const renderFrame = (nowMs: number) => {
-      phaseAnimRef.current = nowMs * 0.003;
+      const {
+        clipId: curClipId,
+        currentTimeSec: curTime,
+        frame: curFrame,
+        report: curReport,
+        activeWeight: curWeight,
+        activeJointTiers: curJointTiers,
+        handedness: curHand,
+        backdropBlend: curBackdrop,
+      } = liveRef.current;
+
+      const tAnim = nowMs * 0.0028;
       const rect = canvas.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const cw = Math.max(1, Math.round(rect.width * dpr));
@@ -105,167 +219,364 @@ export const VideoDigitalizedStage: React.FC<VideoDigitalizedStageProps> = ({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const w = rect.width;
       const h = rect.height;
-      ctx.clearRect(0, 0, w, h);
 
-      const { offsetX, offsetY, drawW, drawH } = getVideoDisplayRect(
-        w,
-        h,
-        vid?.videoWidth || 16,
-        vid?.videoHeight || 9
-      );
+      // 1. Deep Futuristic Holographic Lab Void + Subtle Blueprint Grid
+      const bgGrad = ctx.createRadialGradient(w * 0.5, h * 0.48, 20, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
+      bgGrad.addColorStop(0, '#041a3a');
+      bgGrad.addColorStop(0.48, '#020c1e');
+      bgGrad.addColorStop(1, '#01050d');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, w, h);
 
-      const lms = frame?.landmarks2D;
-      if (!lms || lms.length < 29) {
-        raf = requestAnimationFrame(renderFrame);
-        return;
+      // Subtle cybernetic background grid
+      ctx.strokeStyle = 'rgba(56, 224, 255, 0.055)';
+      ctx.lineWidth = 1;
+      for (let gx = 0; gx < w; gx += 32) {
+        ctx.beginPath();
+        ctx.moveTo(gx, 0);
+        ctx.lineTo(gx, h);
+        ctx.stroke();
+      }
+      for (let gy = 0; gy < h; gy += 32) {
+        ctx.beginPath();
+        ctx.moveTo(0, gy);
+        ctx.lineTo(w, gy);
+        ctx.stroke();
       }
 
+      const vw = vid?.videoWidth || 16;
+      const vh = vid?.videoHeight || 9;
+      const { offsetX, offsetY, drawW, drawH } = getVideoDisplayRect(w, h, vw, vh);
+
+      // 2. Optional Dimmed Blue-Tinted Real Video Backdrop (0 = pure dark void like reference image)
+      const videoReady = Boolean(vid && vid.readyState >= 2 && vid.videoWidth > 0 && vid.videoHeight > 0);
+      if (videoReady && vid && curBackdrop > 0.01) {
+        ctx.save();
+        ctx.globalAlpha = curBackdrop;
+        ctx.filter = 'grayscale(100%) contrast(135%) brightness(58%) sepia(100%) hue-rotate(175deg) saturate(260%)';
+        ctx.drawImage(vid, offsetX, offsetY, drawW, drawH);
+        ctx.restore();
+      }
+
+      const lms = curFrame?.landmarks2D;
       const toPx = (lm: Landmark3D) => ({
         x: offsetX + lm.x * drawW,
         y: offsetY + lm.y * drawH,
         vis: lm.visibility,
       });
 
-      const idx = getSideIndices(handedness);
+      // Subtle glowing rotating calibration reticle behind athlete torso
+      if (lms && lms.length >= 29) {
+        const pelvisMid = {
+          x: (toPx(lms[23]).x + toPx(lms[24]).x) / 2,
+          y: (toPx(lms[23]).y + toPx(lms[24]).y) / 2,
+        };
+        const shMid = {
+          x: (toPx(lms[11]).x + toPx(lms[12]).x) / 2,
+          y: (toPx(lms[11]).y + toPx(lms[12]).y) / 2,
+        };
+        const center = { x: (pelvisMid.x + shMid.x) / 2, y: (pelvisMid.y + shMid.y) / 2 };
+        const ringR = Math.max(48, Math.min(130, drawH * 0.24));
+        ctx.save();
+        ctx.translate(center.x, center.y);
+        ctx.rotate(tAnim * 0.22);
+        ctx.strokeStyle = 'rgba(56, 224, 255, 0.18)';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([14, 10, 4, 10]);
+        ctx.beginPath();
+        ctx.arc(0, 0, ringR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+
+      // 3. PIXEL-EXACT REAL-VIDEO ATHLETE DIGITALIZATION (Fresnel Cyan Silhouette + Internal Edges)
+      const sampleCanvas = sampleCanvasRef.current;
+      const holoCanvas = holoCanvasRef.current;
+      const fallbackCanvas = fallbackMaskCanvasRef.current;
+
+      if (videoReady && vid && sampleCanvas && holoCanvas && fallbackCanvas && lms && lms.length >= 29) {
+        const sw = 320;
+        const sh = Math.max(120, Math.round((sw * vh) / Math.max(1, vw)));
+        if (sampleCanvas.width !== sw || sampleCanvas.height !== sh) {
+          sampleCanvas.width = sw;
+          sampleCanvas.height = sh;
+          holoCanvas.width = sw;
+          holoCanvas.height = sh;
+        }
+
+        const timeKey = Math.round((vid.currentTime || curTime) * 30);
+        const shouldReprocess =
+          !lastProcessedRef.current.ready || lastProcessedRef.current.timeKey !== timeKey;
+
+        if (shouldReprocess) {
+          const sctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+          const hctx = holoCanvas.getContext('2d');
+          if (sctx && hctx) {
+            try {
+              sctx.drawImage(vid, 0, 0, sw, sh);
+              const srcImg = sctx.getImageData(0, 0, sw, sh);
+              const src = srcImg.data;
+              const dstImg = hctx.createImageData(sw, sh);
+              const dst = dstImg.data;
+
+              // Prefer exact MediaPipe body segmentation mask; fall back smoothly to landmark hull mask
+              const segMask = findNearestSilhouetteMask(curClipId, curTime);
+              const fallbackAlpha = segMask
+                ? null
+                : buildFallbackBodyMask(fallbackCanvas, lms, sw, sh);
+
+              // Precompute grayscale luma buffer for fast Sobel internal contour edges
+              const lumaBuf = new Uint8Array(sw * sh);
+              for (let p = 0, j = 0; p < sw * sh; p++, j += 4) {
+                lumaBuf[p] = (src[j] * 77 + src[j + 1] * 150 + src[j + 2] * 29) >> 8;
+              }
+
+              const mw = segMask ? segMask.width : sw;
+              const mh = segMask ? segMask.height : sh;
+              const mData = segMask ? segMask.alpha : fallbackAlpha!;
+
+              const readMask = (x: number, y: number): number => {
+                if (segMask) {
+                  const mx = Math.min(mw - 1, Math.max(0, Math.floor((x / sw) * mw)));
+                  const my = Math.min(mh - 1, Math.max(0, Math.floor((y / sh) * mh)));
+                  return mData[my * mw + mx];
+                }
+                const cx = Math.min(sw - 1, Math.max(0, x));
+                const cy = Math.min(sh - 1, Math.max(0, y));
+                return mData[cy * sw + cx];
+              };
+
+              for (let y = 1; y < sh - 1; y++) {
+                const scanlineMod = y % 3 === 0 ? 1.14 : 0.92;
+                const rowOff = y * sw;
+                for (let x = 1; x < sw - 1; x++) {
+                  const m = readMask(x, y);
+                  if (m < 44) continue;
+
+                  // Silhouette Fresnel rim strength (mask boundary gradient)
+                  const mGx = Math.abs(readMask(x + 2, y) - readMask(x - 2, y));
+                  const mGy = Math.abs(readMask(x, y + 2) - readMask(x, y - 2));
+                  const rim = Math.min(1, (mGx + mGy) / 210);
+
+                  // Real-video internal Sobel edge strength (reveals real jersey, arms, helmet, muscle definition!)
+                  const idxP = rowOff + x;
+                  const gx = Math.abs(lumaBuf[idxP + 1] - lumaBuf[idxP - 1]);
+                  const gy = Math.abs(lumaBuf[idxP + sw] - lumaBuf[idxP - sw]);
+                  const internalEdge = Math.min(1, (gx + gy) / 72);
+
+                  const lum = lumaBuf[idxP] / 255;
+                  const coreMask = Math.min(1, (m - 44) / 150);
+
+                  // Volumetric cobalt-to-electric-cyan hologram shading + bright white-cyan Fresnel rim
+                  const edgeBoost = Math.min(1, rim * 1.15 + internalEdge * 0.62);
+                  const r = Math.min(255, Math.round((8 + lum * 28 + edgeBoost * 165) * scanlineMod));
+                  const g = Math.min(255, Math.round((56 + lum * 130 + edgeBoost * 150) * scanlineMod));
+                  const b = Math.min(255, Math.round((135 + lum * 115 + edgeBoost * 90) * scanlineMod));
+                  const a = Math.min(
+                    255,
+                    Math.round((coreMask * 165 + rim * 120 + internalEdge * 55))
+                  );
+
+                  const o = idxP * 4;
+                  dst[o] = r;
+                  dst[o + 1] = g;
+                  dst[o + 2] = b;
+                  dst[o + 3] = a;
+                }
+              }
+
+              hctx.putImageData(dstImg, 0, 0);
+              lastProcessedRef.current = { timeKey, ready: true };
+            } catch {
+              // Tainted cross-origin video fallback handled gracefully below
+            }
+          }
+        }
+
+        if (lastProcessedRef.current.ready) {
+          // Outer radiant cyan holographic bloom pass
+          ctx.save();
+          ctx.globalCompositeOperation = 'screen';
+          ctx.shadowColor = '#00e5ff';
+          ctx.shadowBlur = 24;
+          ctx.drawImage(holoCanvas, offsetX, offsetY, drawW, drawH);
+          // Crisp foreground detail pass
+          ctx.shadowBlur = 6;
+          ctx.drawImage(holoCanvas, offsetX, offsetY, drawW, drawH);
+          ctx.restore();
+        }
+      }
+
+      if (!lms || lms.length < 29) {
+        raf = requestAnimationFrame(renderFrame);
+        return;
+      }
+
+      // 4. Anatomical Geodesic Wireframe Mesh & Luminous Branching Internal Spine
+      const idx = getSideIndices(curHand);
       const shL = toPx(lms[11]);
       const shR = toPx(lms[12]);
       const hipL = toPx(lms[23]);
       const hipR = toPx(lms[24]);
       const nose = toPx(lms[0]);
-      const bodyHeightPx = Math.max(
-        60,
-        Math.max(toPx(lms[27]).y, toPx(lms[28]).y) - nose.y
-      );
+      const bodyHeightPx = Math.max(60, Math.max(toPx(lms[27]).y, toPx(lms[28]).y) - nose.y);
       const scaleF = Math.max(0.45, Math.min(1.65, bodyHeightPx / 280));
 
-      // 1. Holographic Glowing Translucent Anatomical Hull (locked 1:1 onto the real player!)
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
 
-      // Sculpted torso polygon with glowing cyan X-ray rim
-      ctx.beginPath();
-      ctx.moveTo(shL.x, shL.y);
-      ctx.lineTo(shR.x, shR.y);
-      ctx.lineTo(hipR.x, hipR.y);
-      ctx.lineTo(hipL.x, hipL.y);
-      ctx.closePath();
-      const torsoGrad = ctx.createLinearGradient(
-        (shL.x + shR.x) / 2,
-        shL.y,
-        (hipL.x + hipR.x) / 2,
-        hipL.y
-      );
-      torsoGrad.addColorStop(0, 'rgba(0, 229, 255, 0.34)');
-      torsoGrad.addColorStop(0.5, 'rgba(14, 116, 214, 0.22)');
-      torsoGrad.addColorStop(1, 'rgba(0, 229, 255, 0.32)');
-      ctx.fillStyle = torsoGrad;
-      ctx.shadowColor = '#00E5FF';
-      ctx.shadowBlur = 18;
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(103, 243, 255, 0.85)';
-      ctx.lineWidth = 2.2;
-      ctx.stroke();
-
-      // Horizontal anatomical rib/contour scan lines across torso
+      // Curved geodesic rib/torso contour mesh lines (signature look of reference hologram)
+      ctx.strokeStyle = 'rgba(103, 245, 255, 0.5)';
+      ctx.lineWidth = 1.15;
+      ctx.shadowColor = '#38f6ff';
       ctx.shadowBlur = 6;
-      ctx.strokeStyle = 'rgba(56, 232, 255, 0.42)';
-      ctx.lineWidth = 1.1;
-      for (let r = 1; r <= 5; r++) {
+      for (let r = 0; r <= 6; r++) {
         const frac = r / 6;
         const lx = shL.x + (hipL.x - shL.x) * frac;
         const ly = shL.y + (hipL.y - shL.y) * frac;
         const rx = shR.x + (hipR.x - shR.x) * frac;
         const ry = shR.y + (hipR.y - shR.y) * frac;
+        const mx = (lx + rx) / 2;
+        const my = (ly + ry) / 2 + 4 * scaleF * Math.sin(frac * Math.PI);
         ctx.beginPath();
         ctx.moveTo(lx, ly);
-        ctx.lineTo(rx, ry);
+        ctx.quadraticCurveTo(mx, my, rx, ry);
+        ctx.stroke();
+      }
+      // Vertical longitude torso mesh lines
+      for (let c = 1; c <= 3; c++) {
+        const frac = c / 4;
+        const tx = shL.x + (shR.x - shL.x) * frac;
+        const ty = shL.y + (shR.y - shL.y) * frac;
+        const bx = hipL.x + (hipR.x - hipL.x) * frac;
+        const by = hipL.y + (hipR.y - hipL.y) * frac;
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(bx, by);
         ctx.stroke();
       }
 
-      // Translucent cyan holographic limb envelopes locked to actual arms & legs
-      ctx.lineCap = 'round';
-      for (const limb of LIMB_CAPSULES) {
-        const a = toPx(lms[limb.a]);
-        const b = toPx(lms[limb.b]);
-        if (a.vis < 0.2 || b.vis < 0.2) continue;
-        // Outer soft cyan glow
-        ctx.strokeStyle = 'rgba(14, 165, 233, 0.28)';
-        ctx.lineWidth = limb.thickness * scaleF;
-        ctx.shadowColor = '#00E5FF';
-        ctx.shadowBlur = 14;
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
-        // Crisp inner holographic bone edge
-        ctx.strokeStyle = 'rgba(165, 243, 252, 0.78)';
-        ctx.lineWidth = Math.max(1.8, 2.6 * scaleF);
-        ctx.shadowBlur = 6;
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
+      // Geodesic contour bands wrapping each real limb segment
+      for (const seg of LIMB_MESH_SEGMENTS) {
+        const a = toPx(lms[seg.a]);
+        const b = toPx(lms[seg.b]);
+        if (a.vis < 0.25 || b.vis < 0.25) continue;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const len = Math.max(1, Math.hypot(dx, dy));
+        const nx = -dy / len;
+        const ny = dx / len;
+
+        // Twin glowing edge rails along the limb
+        ctx.strokeStyle = 'rgba(110, 245, 255, 0.55)';
+        ctx.lineWidth = 1.25;
+        for (const side of [-1, 1]) {
+          const rA = seg.radiusStart * scaleF * side * 0.72;
+          const rB = seg.radiusEnd * scaleF * side * 0.72;
+          ctx.beginPath();
+          ctx.moveTo(a.x + nx * rA, a.y + ny * rA);
+          ctx.lineTo(b.x + nx * rB, b.y + ny * rB);
+          ctx.stroke();
+        }
+        // Cross geodesic rings along the limb
+        ctx.strokeStyle = 'rgba(56, 224, 255, 0.34)';
+        ctx.lineWidth = 0.95;
+        for (const f of [0.25, 0.5, 0.75]) {
+          const cx = a.x + dx * f;
+          const cy = a.y + dy * f;
+          const rad = (seg.radiusStart + (seg.radiusEnd - seg.radiusStart) * f) * scaleF * 0.72;
+          ctx.beginPath();
+          ctx.moveTo(cx - nx * rad, cy - ny * rad);
+          ctx.lineTo(cx + nx * rad, cy + ny * rad);
+          ctx.stroke();
+        }
       }
 
-      // Head cybernetic scan halo
-      if (nose.vis > 0.25) {
-        const headR = 16 * scaleF;
-        ctx.strokeStyle = 'rgba(103, 243, 255, 0.85)';
-        ctx.fillStyle = 'rgba(0, 229, 255, 0.16)';
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.arc(nose.x, nose.y, headR, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
-
-      // 2. Ground-Force Weight Load Rings directly under rear & lead cleats
+      // 5. Ground-Force Weight Transfer Rings directly beneath real cleats
       const rearAnkle = toPx(lms[idx.rearAnkle]);
       const leadAnkle = toPx(lms[idx.leadAnkle]);
       const drawFootGauge = (pt: { x: number; y: number }, pct: number, color: string, label: string) => {
-        const rx = (18 + (pct / 100) * 28) * scaleF;
-        const ry = rx * 0.34;
+        const rx = (20 + (pct / 100) * 30) * scaleF;
+        const ry = rx * 0.32;
         ctx.save();
         ctx.strokeStyle = color;
         ctx.shadowColor = color;
-        ctx.shadowBlur = 14;
-        ctx.lineWidth = 2.4;
+        ctx.shadowBlur = 16;
+        ctx.lineWidth = 2.2;
         ctx.beginPath();
         ctx.ellipse(pt.x, pt.y + 5 * scaleF, rx, ry, 0, 0, Math.PI * 2);
         ctx.stroke();
+
+        ctx.strokeStyle = `${color}66`;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.ellipse(pt.x, pt.y + 5 * scaleF, rx * 1.32, ry * 1.32, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
         ctx.fillStyle = color;
         ctx.font = `bold ${Math.max(10, Math.round(11 * scaleF))}px monospace`;
         ctx.textAlign = 'center';
-        ctx.fillText(`${label} ${pct}%`, pt.x, pt.y + ry + 16 * scaleF);
+        ctx.fillText(`${label} ${pct}%`, pt.x, pt.y + ry * 1.32 + 15 * scaleF);
         ctx.restore();
       };
-      drawFootGauge(rearAnkle, activeWeight.rearPct, '#00E5FF', 'REAR');
-      drawFootGauge(leadAnkle, activeWeight.frontPct, '#22C55E', 'FRONT');
+      drawFootGauge(rearAnkle, curWeight.rearPct, '#38f6ff', 'REAR');
+      drawFootGauge(leadAnkle, curWeight.frontPct, '#22c55e', 'FRONT');
 
-      // 3. Fiery Internal Kinetic-Chain Energy Pathway (rear foot -> rear hip -> pelvis -> spine -> shoulders -> hands)
+      // 6. Luminous Internal Kinetic-Chain Spine & Branching Neural/Energy Filaments
       const pelvisMid = { x: (hipL.x + hipR.x) / 2, y: (hipL.y + hipR.y) / 2 };
       const shMid = { x: (shL.x + shR.x) / 2, y: (shL.y + shR.y) / 2 };
       const spineMid = { x: (pelvisMid.x + shMid.x) / 2, y: (pelvisMid.y + shMid.y) / 2 };
       const rearHip = toPx(lms[idx.rearHip]);
       const rearKnee = toPx(lms[idx.rearKnee]);
+      const leadHip = toPx(lms[idx.leadHip]);
       const leadKnee = toPx(lms[idx.leadKnee]);
       const rearWrist = toPx(lms[idx.rearWrist]);
       const rearElbow = toPx(lms[idx.rearElbow]);
+      const leadElbow = toPx(lms[idx.leadElbow]);
+      const leadWrist = toPx(lms[idx.leadWrist]);
 
+      const overallColor = POWER_TIER_COLORS[curReport.overallTier].hex;
       const chainPts = [rearAnkle, rearKnee, rearHip, pelvisMid, spineMid, shMid, rearElbow, rearWrist];
-      const overallColor = POWER_TIER_COLORS[report.overallTier].hex;
+      const branches = [
+        [pelvisMid, leadHip, leadKnee, leadAnkle],
+        [shMid, leadElbow, leadWrist],
+      ];
 
       ctx.save();
       ctx.strokeStyle = overallColor;
       ctx.shadowColor = overallColor;
       ctx.shadowBlur = 18;
-      ctx.lineWidth = Math.max(2.5, 3.6 * scaleF);
+      ctx.lineWidth = Math.max(2.2, 3.2 * scaleF);
       ctx.beginPath();
       chainPts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.stroke();
 
-      // Animated luminous energy pulses riding up the kinetic chain
-      const pulsePhase = phaseAnimRef.current % 1;
+      // Secondary glowing nerve/kinetic branches
+      ctx.lineWidth = Math.max(1.4, 2.0 * scaleF);
+      ctx.strokeStyle = '#67f9ff';
+      ctx.shadowColor = '#38f6ff';
+      for (const br of branches) {
+        ctx.beginPath();
+        br.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+        ctx.stroke();
+      }
+
+      // Luminous vertebral nodes along the torso spine
+      for (let v = 0; v <= 6; v++) {
+        const f = v / 6;
+        const vx = pelvisMid.x + (shMid.x - pelvisMid.x) * f;
+        const vy = pelvisMid.y + (shMid.y - pelvisMid.y) * f;
+        ctx.fillStyle = '#ffffff';
+        ctx.shadowColor = overallColor;
+        ctx.shadowBlur = 12;
+        ctx.beginPath();
+        ctx.arc(vx, vy, 2.6 * scaleF, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Animated high-energy pulses climbing the kinetic chain
+      const pulsePhase = (tAnim * 0.9) % 1;
       for (let pIdx = 0; pIdx < 4; pIdx++) {
         const u = (pulsePhase + pIdx * 0.25) % 1;
         const segFloat = u * (chainPts.length - 1);
@@ -274,16 +585,16 @@ export const VideoDigitalizedStage: React.FC<VideoDigitalizedStageProps> = ({
         const f = segFloat - s0;
         const px = chainPts[s0].x + (chainPts[s1].x - chainPts[s0].x) * f;
         const py = chainPts[s0].y + (chainPts[s1].y - chainPts[s0].y) * f;
-        ctx.fillStyle = '#FFFFFF';
+        ctx.fillStyle = '#ffffff';
         ctx.shadowColor = overallColor;
-        ctx.shadowBlur = 16;
+        ctx.shadowBlur = 18;
         ctx.beginPath();
         ctx.arc(px, py, 4.2 * scaleF, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
 
-      // 4. Color-Coded Joint Power-Loss Target Cores (Green / Yellow / Orange / Red) + Callout Tags
+      // 7. Color-Coded Joint Power-Loss Target Cores (Green / Yellow / Orange / Red) + HUD Tags
       const zoneAnchors: { zone: JointZoneId; pt: { x: number; y: number }; shortLabel: string }[] = [
         { zone: 'rearHip', pt: rearHip, shortLabel: 'REAR HIP' },
         { zone: 'pelvisCore', pt: spineMid, shortLabel: 'CORE COIL' },
@@ -292,52 +603,55 @@ export const VideoDigitalizedStage: React.FC<VideoDigitalizedStageProps> = ({
         { zone: 'handsArm', pt: rearWrist, shortLabel: 'HANDS' },
       ];
 
-      const pulseR = 1 + 0.16 * Math.sin(phaseAnimRef.current * 4.5);
+      const pulseR = 1 + 0.14 * Math.sin(tAnim * 4.2);
       for (const z of zoneAnchors) {
-        const tier: PowerTier = activeJointTiers?.[z.zone] ?? 'green';
+        const tier: PowerTier = curJointTiers?.[z.zone] ?? 'green';
         const color = POWER_TIER_COLORS[tier].hex;
         const baseR = (tier === 'red' ? 14 : tier === 'orange' ? 12 : 9.5) * scaleF;
 
         ctx.save();
-        // Outer volumetric aura
-        const aura = ctx.createRadialGradient(z.pt.x, z.pt.y, 1, z.pt.x, z.pt.y, baseR * 2.2 * pulseR);
+        const aura = ctx.createRadialGradient(z.pt.x, z.pt.y, 1, z.pt.x, z.pt.y, baseR * 2.4 * pulseR);
         aura.addColorStop(0, color);
-        aura.addColorStop(0.5, `${color}66`);
+        aura.addColorStop(0.45, `${color}77`);
         aura.addColorStop(1, 'rgba(0,0,0,0)');
         ctx.fillStyle = aura;
         ctx.beginPath();
-        ctx.arc(z.pt.x, z.pt.y, baseR * 2.2 * pulseR, 0, Math.PI * 2);
+        ctx.arc(z.pt.x, z.pt.y, baseR * 2.4 * pulseR, 0, Math.PI * 2);
         ctx.fill();
 
-        // Crisp concentric HUD ring
+        // Crisp concentric targeting ring
         ctx.strokeStyle = color;
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 1.8;
         ctx.beginPath();
         ctx.arc(z.pt.x, z.pt.y, baseR * pulseR, 0, Math.PI * 2);
         ctx.stroke();
 
-        // Hot core dot
-        ctx.fillStyle = '#FFFFFF';
+        ctx.fillStyle = '#ffffff';
         ctx.beginPath();
-        ctx.arc(z.pt.x, z.pt.y, 3 * scaleF, 0, Math.PI * 2);
+        ctx.arc(z.pt.x, z.pt.y, 2.8 * scaleF, 0, Math.PI * 2);
         ctx.fill();
 
-        // Highlight orange/red power-loss joints directly with crisp floating HUD label
         if (tier === 'orange' || tier === 'red') {
           ctx.globalCompositeOperation = 'source-over';
-          ctx.fillStyle = 'rgba(5, 9, 20, 0.86)';
+          const tagW = 88;
+          const tagH = 19;
+          const tx = Math.min(w - tagW - 8, z.pt.x + 16);
+          const ty = Math.max(8, z.pt.y - 24);
+          // Leader line
           ctx.strokeStyle = color;
-          ctx.lineWidth = 1.2;
-          const tagW = 84;
-          const tagH = 18;
-          const tx = Math.min(w - tagW - 8, z.pt.x + 14);
-          const ty = Math.max(8, z.pt.y - 22);
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.moveTo(z.pt.x + baseR * 0.7, z.pt.y - baseR * 0.5);
+          ctx.lineTo(tx, ty + tagH / 2);
+          ctx.stroke();
+
+          ctx.fillStyle = 'rgba(2, 10, 24, 0.9)';
           ctx.fillRect(tx, ty, tagW, tagH);
           ctx.strokeRect(tx, ty, tagW, tagH);
           ctx.fillStyle = color;
           ctx.font = 'bold 9.5px monospace';
           ctx.textAlign = 'left';
-          ctx.fillText(z.shortLabel, tx + 5, ty + 12.5);
+          ctx.fillText(z.shortLabel, tx + 6, ty + 13);
         }
         ctx.restore();
       }
@@ -348,45 +662,23 @@ export const VideoDigitalizedStage: React.FC<VideoDigitalizedStageProps> = ({
 
     raf = requestAnimationFrame(renderFrame);
     return () => cancelAnimationFrame(raf);
-  }, [frame, report, activeWeight, activeJointTiers, handedness]);
-
-  const filterCss = `grayscale(${Math.round(55 + xrayIntensity * 45)}%) contrast(${Math.round(
-    115 + xrayIntensity * 60
-  )}%) brightness(${Math.round(92 - xrayIntensity * 22)}%) sepia(${Math.round(
-    xrayIntensity * 100
-  )}%) hue-rotate(165deg) saturate(${Math.round(140 + xrayIntensity * 300)}%)`;
+  }, []);
 
   return (
-    <div className="relative w-full h-full min-h-[420px] bg-[#040812] overflow-hidden flex items-center justify-center">
-      {/* Real Athlete Video Rendered through Electric-Cyan Digital X-Ray Filter */}
+    <div className="relative w-full h-full min-h-[450px] bg-[#010611] overflow-hidden flex items-center justify-center">
+      {/* Hidden source video element decoded synchronously onto the holographic canvas */}
       <video
         ref={videoRef}
         src={videoUrl}
         crossOrigin="anonymous"
         muted
         playsInline
-        style={{ filter: filterCss }}
-        className="w-full h-full object-contain"
+        preload="auto"
+        className="pointer-events-none absolute opacity-0 w-1 h-1"
       />
 
-      {/* Subtle Dark Sci-Fi Vignette + Scanlines */}
-      <div
-        className="pointer-events-none absolute inset-0"
-        style={{
-          background:
-            'radial-gradient(circle at 50% 50%, transparent 45%, rgba(4, 8, 18, 0.85) 100%)',
-        }}
-      />
-      <div
-        className="pointer-events-none absolute inset-0 opacity-20"
-        style={{
-          backgroundImage:
-            'repeating-linear-gradient(0deg, rgba(0, 229, 255, 0.16) 0px, rgba(0, 229, 255, 0.16) 1px, transparent 1px, transparent 4px)',
-        }}
-      />
-
-      {/* 1:1 Pixel-Locked Digitalized Biomechanics Overlay Canvas */}
-      <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 w-full h-full z-10" />
+      {/* Full-HD 1:1 Pixel-Locked Holographic Digitalization Canvas */}
+      <canvas ref={canvasRef} className="w-full h-full block" />
     </div>
   );
 };

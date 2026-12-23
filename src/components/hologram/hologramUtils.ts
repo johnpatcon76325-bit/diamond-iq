@@ -95,14 +95,17 @@ function makeNeutralStance(): Vec3[] {
 
 /**
  * Converts a MediaPipe PoseFrame into upright 3D hologram coordinates (meters, feet resting near y = 0).
+ * Uses MediaPipe's true metric 3D worldLandmarks when valid (eliminating 16:9 horizontal squashing!),
+ * with aspect-ratio-corrected 2D fallback if world landmarks are unavailable.
  */
 export function landmarksToHologramPose(
   frame: PoseFrame | undefined,
   mode: MechanicMode,
   handedness: Handedness
 ): HologramPose {
-  const raw = frame?.landmarks2D;
-  if (!raw || raw.length < 29) {
+  const raw2D = frame?.landmarks2D;
+  const raw3D = frame?.landmarks3D;
+  if (!raw2D || raw2D.length < 29) {
     const joints = makeNeutralStance();
     const pelvisMid = midpoint(joints[23], joints[24]);
     const shoulderMid = midpoint(joints[11], joints[12]);
@@ -115,25 +118,48 @@ export function landmarksToHologramPose(
     };
   }
 
-  const ankleMinY = Math.max(raw[27]?.y ?? 0.88, raw[28]?.y ?? 0.88);
-  const headY = raw[0]?.y ?? 0.22;
-  const pixelHeight = Math.max(0.25, ankleMinY - headY);
-  const scale = 1.66 / pixelHeight;
-  const centerX = ((raw[23]?.x ?? 0.5) + (raw[24]?.x ?? 0.5)) / 2;
+  // Check if metric worldLandmarks (landmarks3D) contain valid full-body coordinates
+  const hasMetric3D = Boolean(
+    raw3D &&
+      raw3D.length >= 29 &&
+      Number.isFinite(raw3D[0]?.y) &&
+      Number.isFinite(raw3D[27]?.y) &&
+      Number.isFinite(raw3D[28]?.y) &&
+      Math.max(raw3D[27].y, raw3D[28].y) - raw3D[0].y > 0.45
+  );
 
-  const joints: Vec3[] = Array.from({ length: 33 }, (_, i) => {
-    const p2 = raw[i] ?? { x: 0.5, y: 0.5, z: 0, visibility: 0 };
-    const p3 = frame?.landmarks3D?.[i];
-    const x = Number.isFinite(p2.x) ? (p2.x - centerX) * scale : 0;
-    const y = Number.isFinite(p2.y) ? Math.max(0.02, (ankleMinY - p2.y) * scale + 0.06) : 0.9;
-    const rawZ =
-      p3 && Number.isFinite(p3.z)
-        ? p3.z * 0.9
-        : Number.isFinite(p2.z)
-          ? p2.z * scale * 0.68
-          : 0;
-    return { x, y, z: rawZ };
-  });
+  let joints: Vec3[];
+  if (hasMetric3D && raw3D) {
+    const ankleMaxY = Math.max(raw3D[27].y, raw3D[28].y);
+    const headY = raw3D[0].y;
+    const spanY = Math.max(0.6, ankleMaxY - headY);
+    const scale = 1.66 / spanY;
+    const centerX = ((raw3D[23]?.x ?? 0) + (raw3D[24]?.x ?? 0)) / 2;
+    const centerZ = ((raw3D[23]?.z ?? 0) + (raw3D[24]?.z ?? 0)) / 2;
+
+    joints = Array.from({ length: 33 }, (_, i) => {
+      const p3 = raw3D[i] ?? { x: centerX, y: 0, z: centerZ, visibility: 0 };
+      const x = Number.isFinite(p3.x) ? (p3.x - centerX) * scale : 0;
+      const y = Number.isFinite(p3.y) ? Math.max(0.02, (ankleMaxY - p3.y) * scale + 0.06) : 0.9;
+      const z = Number.isFinite(p3.z) ? -(p3.z - centerZ) * scale * 0.85 : 0;
+      return { x, y, z };
+    });
+  } else {
+    const ankleMinY = Math.max(raw2D[27]?.y ?? 0.88, raw2D[28]?.y ?? 0.88);
+    const headY = raw2D[0]?.y ?? 0.22;
+    const pixelHeight = Math.max(0.25, ankleMinY - headY);
+    const scale = 1.66 / pixelHeight;
+    const aspect = frame?.videoAspect && Number.isFinite(frame.videoAspect) ? frame.videoAspect : 1.0;
+    const centerX = ((raw2D[23]?.x ?? 0.5) + (raw2D[24]?.x ?? 0.5)) / 2;
+
+    joints = Array.from({ length: 33 }, (_, i) => {
+      const p2 = raw2D[i] ?? { x: 0.5, y: 0.5, z: 0, visibility: 0 };
+      const x = Number.isFinite(p2.x) ? (p2.x - centerX) * aspect * scale : 0;
+      const y = Number.isFinite(p2.y) ? Math.max(0.02, (ankleMinY - p2.y) * scale + 0.06) : 0.9;
+      const z = Number.isFinite(p2.z) ? -p2.z * scale * 0.65 : 0;
+      return { x, y, z };
+    });
+  }
 
   const pelvisMid = midpoint(joints[23], joints[24]);
   const shoulderMid = midpoint(joints[11], joints[12]);

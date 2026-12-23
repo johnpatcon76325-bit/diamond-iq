@@ -49,4 +49,27 @@ describe('Hologram Retargeting & Power-Loss Visual Mapping', () => {
     expect(fallback.joints.length).toBe(33);
     expect(fallback.joints.every((j) => Number.isFinite(j.x) && Number.isFinite(j.y) && Number.isFinite(j.z))).toBe(true);
   });
+
+  it('uses metric 3D worldLandmarks without 16:9 horizontal squashing on real video frames', () => {
+    // Simulate a real 16:9 widescreen MediaPipe frame where 2D x is squashed but 3D worldLandmarks are true meters
+    const lms2D = Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, z: 0, visibility: 0.95 }));
+    const lms3D = Array.from({ length: 33 }, () => ({ x: 0, y: 0, z: 0, visibility: 0.95 }));
+    lms3D[0] = { x: 0, y: -0.78, z: 0, visibility: 0.95 };
+    lms3D[11] = { x: 0.2, y: -0.52, z: 0, visibility: 0.95 };
+    lms3D[12] = { x: -0.2, y: -0.52, z: 0, visibility: 0.95 };
+    lms3D[23] = { x: 0.12, y: 0.0, z: 0, visibility: 0.95 };
+    lms3D[24] = { x: -0.12, y: 0.0, z: 0, visibility: 0.95 };
+    lms3D[27] = { x: 0.22, y: 0.84, z: 0, visibility: 0.95 };
+    lms3D[28] = { x: -0.22, y: 0.84, z: 0, visibility: 0.95 };
+
+    const pose = landmarksToHologramPose(
+      { timeSec: 0.5, landmarks2D: lms2D, landmarks3D: lms3D, videoAspect: 16 / 9 },
+      'hitting',
+      'R'
+    );
+    const shWidth = Math.abs(pose.joints[11].x - pose.joints[12].x);
+    expect(shWidth).toBeGreaterThan(0.32);
+    expect(shWidth).toBeLessThan(0.55);
+    expect(pose.joints[0].y).toBeGreaterThan(1.5);
+  });
 });

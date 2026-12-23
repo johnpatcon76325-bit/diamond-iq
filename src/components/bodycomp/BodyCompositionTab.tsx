@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Activity, Calculator, Dumbbell, Edit3, Save, ShieldAlert, Sparkles } from 'lucide-react';
+import { Activity, Calculator, Dumbbell, Edit3, Rotate3D, Save, ShieldAlert } from 'lucide-react';
 import type {
   BodyCompPlan,
   MaxLiftInputs,
@@ -12,6 +12,13 @@ import {
   evaluateBodyComposition,
 } from '../../bodycomp/strengthBenchmarks';
 import { POWER_TIER_COLORS } from '../hologram/hologramUtils';
+import {
+  HoloCornerFrame,
+  HoloRadarGauge,
+  HoloSpinalCoreScanner,
+  HoloTelemetryBar,
+} from '../hologram/SciFiHudWidgets';
+import { BodyCompHologram3D, type BodyCompCameraView } from './BodyCompHologram3D';
 
 interface BodyCompositionTabProps {
   student: StudentProfile;
@@ -37,7 +44,7 @@ export const BodyCompositionTab: React.FC<BodyCompositionTabProps> = ({
   isCoach,
   onSavePlan,
 }) => {
-  const [bodyView, setBodyView] = useState<'front' | 'back'>('front');
+  const [cameraView, setCameraView] = useState<BodyCompCameraView>('front');
   const [selectedMuscleId, setSelectedMuscleId] = useState<MuscleGroupId>('shoulders');
   const [editing, setEditing] = useState(false);
 
@@ -73,11 +80,33 @@ export const BodyCompositionTab: React.FC<BodyCompositionTabProps> = ({
     () => Object.fromEntries(report.muscles.map((m) => [m.id, m])),
     [report.muscles]
   );
-  const selectedMuscle = byId[selectedMuscleId] ?? report.muscles[0];
+  const muscleTiers = useMemo(() => {
+    const out = {} as Record<MuscleGroupId, PowerTier>;
+    for (const m of report.muscles) out[m.id] = m.tier;
+    return out;
+  }, [report.muscles]);
 
-  const tierFill = (id: MuscleGroupId) => {
-    const tier: PowerTier = byId[id]?.tier ?? 'yellow';
-    return POWER_TIER_COLORS[tier].hex;
+  const selectedMuscle = byId[selectedMuscleId] ?? report.muscles[0];
+  const overallStyle = POWER_TIER_COLORS[report.overallTier];
+
+  // Sub-index gauges for top sci-fi radar strip
+  const lowerAvg = Math.round(
+    ((byId.quads?.ratioPct ?? 90) + (byId.glutesHamstrings?.ratioPct ?? 90) + (byId.calves?.ratioPct ?? 90)) / 3
+  );
+  const upperAvg = Math.round(
+    ((byId.shoulders?.ratioPct ?? 90) + (byId.chest?.ratioPct ?? 90) + (byId.upperBack?.ratioPct ?? 90)) / 3
+  );
+  const coreGripAvg = Math.round(
+    ((byId.coreObliques?.ratioPct ?? 90) + (byId.forearmsGrip?.ratioPct ?? 90)) / 2
+  );
+
+  const selectMuscleAndFocus = (id: MuscleGroupId) => {
+    setSelectedMuscleId(id);
+    if (id === 'upperBack' || id === 'glutesHamstrings' || id === 'calves') {
+      setCameraView('back');
+    } else if (id === 'chest' || id === 'coreObliques' || id === 'quads') {
+      setCameraView('front');
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -96,31 +125,29 @@ export const BodyCompositionTab: React.FC<BodyCompositionTabProps> = ({
     setLifts((prev) => ({ ...prev, [calcTarget]: est }));
   };
 
-  const overallStyle = POWER_TIER_COLORS[report.overallTier];
-
   return (
-    <div className="space-y-5">
-      {/* Header Bar */}
+    <div className="space-y-4">
+      {/* Top Action Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-white flex items-center gap-2">
             <Activity className="w-5 h-5 text-cyan-400" />
-            {student.name} — Digital Body Composition & Strength Map
+            {student.name} — Holographic Body Composition Lab
           </h2>
           <p className="text-xs text-slate-400">
-            Cross-references max lifts against comparable {plan.height} · {plan.weightLbs} lbs baseball athlete averages to spotlight strength vs. deficiency.
+            3D anatomical strength scan cross-referenced against comparable {editing ? height : plan.height} · {report.weightLbs} lbs baseball athletes.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           {savedNotice && (
-            <span className="text-xs font-semibold text-emerald-300">Saved & synced!</span>
+            <span className="text-xs font-mono font-bold text-emerald-300">SYNCED TO ATHLETE</span>
           )}
           {isCoach && (
             <button
               type="button"
               onClick={() => setEditing((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500/20 border border-cyan-400/45 px-4 py-2 text-xs font-bold text-cyan-100 hover:bg-cyan-500/30 transition"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500/20 border border-cyan-400/50 px-4 py-2 text-xs font-bold text-cyan-100 hover:bg-cyan-500/30 transition"
             >
               <Edit3 className="w-4 h-4" />
               {editing ? 'Close Editor' : 'Edit Height, Weight & Max Lifts'}
@@ -129,34 +156,34 @@ export const BodyCompositionTab: React.FC<BodyCompositionTabProps> = ({
         </div>
       </div>
 
-      {/* Coach Manual Height, Weight & Max Lifts Input Drawer */}
+      {/* Coach Manual Height, Weight & Max Lifts Editor */}
       {editing && isCoach && (
-        <form onSubmit={handleSave} className="hud-panel rounded-2xl p-5 space-y-4 border-cyan-400/40">
+        <form onSubmit={handleSave} className="holo-panel-glass rounded-2xl p-5 space-y-4 border-cyan-400/45">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="text-xs text-slate-300 font-semibold block mb-1">
+              <label className="text-xs text-cyan-200 font-mono uppercase block mb-1">
                 Height (e.g. 6&apos;1&quot;)
               </label>
               <input
                 type="text"
                 value={height}
                 onChange={(e) => setHeight(e.target.value)}
-                className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white"
+                className="w-full rounded-xl bg-[#020a18] border border-cyan-500/35 px-3 py-2 text-sm text-white font-mono"
               />
             </div>
             <div>
-              <label className="text-xs text-slate-300 font-semibold block mb-1">
+              <label className="text-xs text-cyan-200 font-mono uppercase block mb-1">
                 Weight (lbs)
               </label>
               <input
                 type="number"
                 value={weightLbs}
                 onChange={(e) => setWeightLbs(e.target.value)}
-                className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white"
+                className="w-full rounded-xl bg-[#020a18] border border-cyan-500/35 px-3 py-2 text-sm text-white font-mono"
               />
             </div>
             <div>
-              <label className="text-xs text-slate-300 font-semibold block mb-1">
+              <label className="text-xs text-cyan-200 font-mono uppercase block mb-1">
                 Body Fat % (Optional)
               </label>
               <input
@@ -165,19 +192,18 @@ export const BodyCompositionTab: React.FC<BodyCompositionTabProps> = ({
                 value={bodyFatPct}
                 onChange={(e) => setBodyFatPct(e.target.value)}
                 placeholder="e.g. 12.5"
-                className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white"
+                className="w-full rounded-xl bg-[#020a18] border border-cyan-500/35 px-3 py-2 text-sm text-white font-mono"
               />
             </div>
           </div>
 
-          {/* Max Lift Inputs Grid */}
           <div>
-            <div className="text-xs font-bold uppercase tracking-wider text-cyan-300 mb-2">
-              Athlete Max Lifts (1RM in lbs — updates muscle indicators live)
+            <div className="text-xs font-mono font-bold uppercase tracking-wider text-cyan-300 mb-2">
+              Athlete Max Lifts (1RM in lbs — updates 3D glowing muscles live)
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               {LIFT_FIELDS.map((f) => (
-                <div key={f.key} className="rounded-xl bg-slate-950/80 border border-slate-800 p-2.5">
+                <div key={f.key} className="rounded-xl bg-[#020a18] border border-cyan-500/25 p-2.5">
                   <label className="text-[11px] font-semibold text-slate-200 block">{f.label}</label>
                   <span className="text-[10px] text-slate-500 block mb-1">{f.muscle}</span>
                   <input
@@ -188,15 +214,15 @@ export const BodyCompositionTab: React.FC<BodyCompositionTabProps> = ({
                     onChange={(e) =>
                       setLifts((prev) => ({ ...prev, [f.key]: Number(e.target.value) || 0 }))
                     }
-                    className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-sm font-mono text-cyan-200"
+                    className="w-full rounded-lg bg-slate-950 border border-cyan-500/30 px-2.5 py-1.5 text-sm font-mono text-cyan-200"
                   />
                 </div>
               ))}
             </div>
           </div>
 
-          {/* Quick Rep-Max -> 1RM Helper */}
-          <div className="rounded-xl bg-slate-950/90 border border-slate-800 p-3 flex flex-wrap items-center gap-2 text-xs">
+          {/* Built-in Rep-Max -> 1RM Calculator */}
+          <div className="rounded-xl bg-[#020a18] border border-cyan-500/25 p-3 flex flex-wrap items-center gap-2 text-xs">
             <span className="font-bold text-amber-300 inline-flex items-center gap-1">
               <Calculator className="w-3.5 h-3.5" /> Rep-Max → 1RM Helper:
             </span>
@@ -204,7 +230,7 @@ export const BodyCompositionTab: React.FC<BodyCompositionTabProps> = ({
               type="number"
               value={calcWeight}
               onChange={(e) => setCalcWeight(e.target.value)}
-              className="w-20 rounded-lg bg-slate-900 border border-slate-700 px-2 py-1 text-white"
+              className="w-20 rounded-lg bg-slate-950 border border-slate-700 px-2 py-1 text-white font-mono"
               aria-label="Calculator weight"
             />
             <span className="text-slate-400">lbs ×</span>
@@ -212,16 +238,19 @@ export const BodyCompositionTab: React.FC<BodyCompositionTabProps> = ({
               type="number"
               value={calcReps}
               onChange={(e) => setCalcReps(e.target.value)}
-              className="w-16 rounded-lg bg-slate-900 border border-slate-700 px-2 py-1 text-white"
+              className="w-16 rounded-lg bg-slate-950 border border-slate-700 px-2 py-1 text-white font-mono"
               aria-label="Calculator reps"
             />
             <span className="text-slate-400">
-              reps = <strong className="text-cyan-300">{estimateOneRepMax(Number(calcWeight), Number(calcReps))} lbs 1RM</strong>
+              reps ={' '}
+              <strong className="text-cyan-300 font-mono">
+                {estimateOneRepMax(Number(calcWeight), Number(calcReps))} lbs 1RM
+              </strong>
             </span>
             <select
               value={calcTarget}
               onChange={(e) => setCalcTarget(e.target.value as keyof MaxLiftInputs)}
-              className="rounded-lg bg-slate-900 border border-slate-700 px-2 py-1 text-white"
+              className="rounded-lg bg-slate-950 border border-slate-700 px-2 py-1 text-white"
             >
               {LIFT_FIELDS.map((f) => (
                 <option key={f.key} value={f.key}>
@@ -232,7 +261,7 @@ export const BodyCompositionTab: React.FC<BodyCompositionTabProps> = ({
             <button
               type="button"
               onClick={applyCalcToLift}
-              className="rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 px-2.5 py-1 font-bold text-cyan-200"
+              className="rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/50 px-2.5 py-1 font-bold text-cyan-200"
             >
               Apply
             </button>
@@ -241,7 +270,7 @@ export const BodyCompositionTab: React.FC<BodyCompositionTabProps> = ({
           <div className="flex justify-end">
             <button
               type="submit"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold px-5 py-2.5 text-sm"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-extrabold px-5 py-2.5 text-sm shadow-[0_0_16px_rgba(56,246,255,0.4)]"
             >
               <Save className="w-4 h-4" />
               Save Body Comp & Max Lifts
@@ -250,367 +279,289 @@ export const BodyCompositionTab: React.FC<BodyCompositionTabProps> = ({
         </form>
       )}
 
-      {/* Main 3-Column Sci-Fi Anatomical HUD */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        {/* Left HUD: Anthropometrics & Comparable Athlete Context */}
-        <div className="xl:col-span-3 space-y-4">
-          <div className="hud-panel rounded-2xl p-4 space-y-3">
-            <div className="text-[11px] font-bold uppercase tracking-widest text-cyan-300">
-              Athlete Frame Profile
-            </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="rounded-xl bg-slate-950/80 border border-slate-800 p-3">
-                <div className="text-[10px] text-slate-400 uppercase">Height</div>
-                <div className="text-xl font-black text-white font-mono">
-                  {editing ? height : plan.height}
-                </div>
+      {/* Cinema-Grade Dark Sci-Fi Holographic Body Comp Lab */}
+      <div className="holo-lab-stage holo-grid-bg rounded-2xl p-4 space-y-4">
+        {/* Top Radar Gauge Telemetry Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-cyan-400/20">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="px-3 py-1.5 rounded-lg bg-cyan-500/10 border border-cyan-400/40">
+              <div className="text-[9px] font-mono uppercase tracking-[0.2em] text-cyan-300">
+                ANATOMICAL SCAN · AGE {student.age}
               </div>
-              <div className="rounded-xl bg-slate-950/80 border border-slate-800 p-3">
-                <div className="text-[10px] text-slate-400 uppercase">Weight</div>
-                <div className="text-xl font-black text-cyan-300 font-mono">
-                  {report.weightLbs} <span className="text-xs font-normal text-slate-400">lbs</span>
-                </div>
-              </div>
-              <div className="rounded-xl bg-slate-950/80 border border-slate-800 p-3">
-                <div className="text-[10px] text-slate-400 uppercase">BMI / Index</div>
-                <div className="text-lg font-extrabold text-white font-mono">{report.bmi}</div>
-              </div>
-              <div className="rounded-xl bg-slate-950/80 border border-slate-800 p-3">
-                <div className="text-[10px] text-slate-400 uppercase">Body Fat</div>
-                <div className="text-lg font-extrabold text-white font-mono">
-                  {plan.bodyFatPct ? `${plan.bodyFatPct}%` : '—'}
-                </div>
+              <div className="text-xs font-mono font-bold text-white">
+                {editing ? height : plan.height} · {report.weightLbs} LBS · BMI {report.bmi}
+                {plan.bodyFatPct ? ` · ${plan.bodyFatPct}% BF` : ''}
               </div>
             </div>
-            <div className="rounded-xl bg-cyan-500/10 border border-cyan-400/30 px-3 py-2 text-xs text-cyan-100 font-semibold">
-              {report.frameLabel} · Age {student.age} Cohort
+            <div className="px-2.5 py-1.5 rounded-lg bg-[#020a18] border border-cyan-500/25 text-[10px] font-mono text-cyan-200">
+              {report.frameLabel.toUpperCase()}
             </div>
           </div>
 
-          <div className={`hud-panel rounded-2xl p-4 border ${overallStyle.bgClass}`}>
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="text-[11px] uppercase font-bold text-slate-200">Overall Strength Index</div>
-                <div className={`text-xs font-bold ${overallStyle.textClass}`}>
-                  vs. Comparable Baseball Avg
+          {/* 4 Live Rotating Radar Gauges */}
+          <div className="flex items-center gap-4">
+            <HoloRadarGauge
+              value={report.overallStrengthScore}
+              max={120}
+              unit="%"
+              label="Overall"
+              sublabel="INDEX"
+              colorHex={overallStyle.hex}
+              size={68}
+            />
+            <HoloRadarGauge
+              value={lowerAvg}
+              max={120}
+              unit="%"
+              label="Lower Half"
+              sublabel="DRIVE"
+              colorHex="#38f6ff"
+              size={68}
+            />
+            <HoloRadarGauge
+              value={upperAvg}
+              max={120}
+              unit="%"
+              label="Upper Body"
+              sublabel="ARMOR"
+              colorHex="#22c55e"
+              size={68}
+            />
+            <HoloRadarGauge
+              value={coreGripAvg}
+              max={120}
+              unit="%"
+              label="Core / Grip"
+              sublabel="TORQUE"
+              colorHex="#f59e0b"
+              size={68}
+            />
+          </div>
+        </div>
+
+        {/* Main 3-Column Reference-Inspired Holographic Console */}
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+          {/* Left Column: Spinal Core Cross-Section + Priority Weaknesses */}
+          <div className="xl:col-span-3 space-y-3">
+            <HoloSpinalCoreScanner
+              accentHex={overallStyle.hex}
+              headline="Biometric Frame Core"
+              metricLabel="Comparable Cohort"
+              metricValue={`${report.overallStrengthScore}%`}
+              bullets={[
+                `Height: ${editing ? height : plan.height} (${report.heightInches}")`,
+                `Weight: ${report.weightLbs} lbs · BMI ${report.bmi}`,
+                `Status: ${report.priorityWeaknesses.length === 0 ? 'All groups proficient' : `${report.priorityWeaknesses.length} targets below avg`}`,
+              ]}
+            />
+
+            <HoloCornerFrame title="Priority Deficiencies" badge={`${report.priorityWeaknesses.length} FLAGGED`}>
+              {report.priorityWeaknesses.length === 0 ? (
+                <p className="text-xs text-emerald-300 font-mono">
+                  All 8 muscle groups meet or exceed comparable athlete averages!
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {report.priorityWeaknesses.map((m) => {
+                    const st = POWER_TIER_COLORS[m.tier];
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => selectMuscleAndFocus(m.id)}
+                        className="w-full text-left rounded-lg bg-[#020a18]/90 border border-cyan-500/20 hover:border-cyan-400/60 p-2.5 transition"
+                      >
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-bold text-white flex items-center gap-1.5">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: st.hex, boxShadow: `0 0 8px ${st.hex}` }}
+                            />
+                            {m.label}
+                          </span>
+                          <span className={`font-mono font-bold ${st.textClass}`}>{m.ratioPct}%</span>
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                          -{m.gapLbs} lbs vs {m.comparableAvgLbs} lbs avg
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
+              )}
+              <div className="mt-2.5 pt-2 border-t border-cyan-500/15 flex items-center gap-1.5 text-[10px] text-amber-300/90">
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                <span>Tap any target to auto-rotate the 3D hologram.</span>
               </div>
-              <div className="text-3xl font-black text-white font-mono">
-                {report.overallStrengthScore}%
+            </HoloCornerFrame>
+          </div>
+
+          {/* Center Column: Full-Height Interactive 3D WebGL Holographic Human */}
+          <div className="xl:col-span-5 relative rounded-xl border border-cyan-400/40 bg-[#010713] p-2 shadow-[0_0_38px_rgba(0,212,255,0.18)]">
+            <span className="pointer-events-none absolute top-0 left-0 w-4 h-4 border-t-2 border-l-2 border-cyan-300 z-30" />
+            <span className="pointer-events-none absolute top-0 right-0 w-4 h-4 border-t-2 border-r-2 border-cyan-300 z-30" />
+            <span className="pointer-events-none absolute bottom-0 left-0 w-4 h-4 border-b-2 border-l-2 border-cyan-300 z-30" />
+            <span className="pointer-events-none absolute bottom-0 right-0 w-4 h-4 border-b-2 border-r-2 border-cyan-300 z-30" />
+
+            {/* Top View Preset Bar + Color Legend */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 pb-2">
+              <div className="inline-flex rounded-lg bg-[#020a18] border border-cyan-400/35 p-0.5">
+                {(
+                  [
+                    { id: 'front', label: 'Front' },
+                    { id: 'back', label: 'Back' },
+                    { id: 'threeQuarter', label: '3/4 Orbit' },
+                  ] as const
+                ).map((v) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => setCameraView(v.id)}
+                    className={`px-2.5 py-1 rounded text-[11px] font-mono font-bold transition ${
+                      cameraView === v.id
+                        ? 'bg-cyan-400 text-slate-950 shadow-[0_0_10px_rgba(56,246,255,0.6)]'
+                        : 'text-cyan-200 hover:text-white'
+                    }`}
+                  >
+                    {v.label}
+                  </button>
+                ))}
               </div>
+
+              <div className="flex items-center gap-2 text-[10px] font-mono font-bold">
+                <span className="text-emerald-300">● STRONG</span>
+                <span className="text-amber-300">● SOLID</span>
+                <span className="text-orange-300">● WORK</span>
+                <span className="text-red-400">● PRIORITY</span>
+              </div>
+            </div>
+
+            <BodyCompHologram3D
+              heightLabel={editing ? height : plan.height}
+              weightLbs={report.weightLbs}
+              bmi={report.bmi}
+              muscleTiers={muscleTiers}
+              selectedMuscleId={selectedMuscleId}
+              cameraView={cameraView}
+              onSelectMuscle={selectMuscleAndFocus}
+            />
+
+            <div className="pt-2 px-2 flex items-center justify-between text-[10px] font-mono text-cyan-300/80">
+              <span className="inline-flex items-center gap-1">
+                <Rotate3D className="w-3.5 h-3.5" /> DRAG TO ORBIT 360° · CLICK MUSCLES
+              </span>
+              <span className="uppercase text-white font-bold">ACTIVE: {selectedMuscle?.label}</span>
             </div>
           </div>
 
-          {/* Priority Weaknesses */}
-          <div className="hud-panel rounded-2xl p-4 space-y-2.5">
-            <div className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
-              <ShieldAlert className="w-4 h-4" />
-              Priority Strength Targets
-            </div>
-            {report.priorityWeaknesses.length === 0 ? (
-              <p className="text-xs text-emerald-300">
-                All major muscle groups meet or exceed comparable athlete averages!
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {report.priorityWeaknesses.map((m) => {
+          {/* Right Column: Selected Muscle Drilldown + Full 8-Muscle Strength Matrix */}
+          <div className="xl:col-span-4 space-y-3">
+            {selectedMuscle && (
+              <HoloCornerFrame title="Muscle Group Telemetry" badge={`${selectedMuscle.ratioPct}% AVG`}>
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-base font-bold text-white">{selectedMuscle.label}</h3>
+                      <p className="text-[11px] font-mono text-cyan-300/80">{selectedMuscle.liftLabel}</p>
+                    </div>
+                    <span
+                      className={`px-2.5 py-1 rounded-lg text-xs font-black font-mono border ${POWER_TIER_COLORS[selectedMuscle.tier].bgClass} ${POWER_TIER_COLORS[selectedMuscle.tier].textClass}`}
+                    >
+                      {selectedMuscle.tier.toUpperCase()}
+                    </span>
+                  </div>
+
+                  <div className="rounded-lg bg-[#010814] border border-cyan-500/25 p-3 space-y-2 text-xs">
+                    <div className="flex justify-between font-mono">
+                      <span className="text-slate-400">ATHLETE 1RM:</span>
+                      <span className="font-bold text-white">{selectedMuscle.currentLbs} lbs</span>
+                    </div>
+                    <div className="flex justify-between font-mono">
+                      <span className="text-slate-400">COMPARABLE AVG:</span>
+                      <span className="font-bold text-cyan-300">{selectedMuscle.comparableAvgLbs} lbs</span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-slate-900 overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${Math.min(100, selectedMuscle.ratioPct)}%`,
+                          backgroundColor: POWER_TIER_COLORS[selectedMuscle.tier].hex,
+                          boxShadow: `0 0 10px ${POWER_TIER_COLORS[selectedMuscle.tier].hex}`,
+                        }}
+                      />
+                    </div>
+                    <div className="text-[11px] text-slate-300">
+                      {selectedMuscle.gapLbs > 0
+                        ? `Needs +${selectedMuscle.gapLbs} lbs to match comparable ${editing ? height : plan.height} / ${report.weightLbs} lbs athlete average.`
+                        : `Exceeds comparable athlete benchmark by +${selectedMuscle.currentLbs - selectedMuscle.comparableAvgLbs} lbs!`}
+                    </div>
+                  </div>
+
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    <strong className="text-cyan-300 font-mono uppercase text-[10px]">Baseball Impact: </strong>
+                    {selectedMuscle.baseballImpact}
+                  </p>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-mono font-bold uppercase text-emerald-300 flex items-center gap-1">
+                      <Dumbbell className="w-3.5 h-3.5" /> Recommended Baseball Lifts
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedMuscle.recommendedExercises.map((ex) => (
+                        <span
+                          key={ex}
+                          className="rounded-md bg-[#020c1e] border border-cyan-500/30 px-2 py-1 text-[11px] text-cyan-100"
+                        >
+                          {ex}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </HoloCornerFrame>
+            )}
+
+            <HoloCornerFrame title="8-Group Strength Matrix" badge="TAP TO SCAN">
+              <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                {report.muscles.map((m) => {
                   const st = POWER_TIER_COLORS[m.tier];
+                  const active = selectedMuscleId === m.id;
                   return (
                     <button
                       key={m.id}
                       type="button"
-                      onClick={() => setSelectedMuscleId(m.id)}
-                      className="w-full text-left rounded-xl bg-slate-950/85 border border-slate-800 hover:border-cyan-400/40 p-2.5 transition"
+                      onClick={() => selectMuscleAndFocus(m.id)}
+                      className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-xs border transition ${
+                        active
+                          ? 'bg-cyan-500/20 border-cyan-300/70 shadow-[0_0_12px_rgba(56,246,255,0.18)]'
+                          : 'bg-[#020a18]/85 border-cyan-500/15 hover:border-cyan-400/40'
+                      }`}
                     >
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-bold text-white flex items-center gap-1.5">
-                          <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: st.hex }} />
-                          {m.label}
-                        </span>
-                        <span className={`font-mono font-bold ${st.textClass}`}>{m.ratioPct}%</span>
-                      </div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">
-                        -{m.gapLbs} lbs behind comparable avg ({m.comparableAvgLbs} lbs)
-                      </div>
+                      <span className="font-semibold text-white flex items-center gap-2">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: st.hex, boxShadow: `0 0 6px ${st.hex}` }}
+                        />
+                        {m.label}
+                      </span>
+                      <span className={`font-mono font-bold ${st.textClass}`}>
+                        {m.currentLbs}/{m.comparableAvgLbs} lbs
+                      </span>
                     </button>
                   );
                 })}
               </div>
-            )}
+            </HoloCornerFrame>
           </div>
         </div>
 
-        {/* Center Stage: Realistic Glowing Blue Digital Human Anatomical Figure */}
-        <div className="xl:col-span-5 hud-panel rounded-2xl p-4 flex flex-col items-center justify-between relative overflow-hidden min-h-[540px]">
-          <div
-            className="pointer-events-none absolute inset-0"
-            style={{
-              background:
-                'radial-gradient(ellipse at 50% 48%, rgba(0, 229, 255, 0.2) 0%, rgba(7, 25, 62, 0.45) 42%, rgba(4, 8, 18, 0.96) 80%)',
-            }}
-          />
-
-          {/* Top Toggle: Front Anatomy / Back Anatomy + Legend */}
-          <div className="relative z-10 w-full flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex rounded-xl bg-slate-950/90 border border-cyan-400/35 p-1">
-              <button
-                type="button"
-                onClick={() => setBodyView('front')}
-                className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
-                  bodyView === 'front' ? 'bg-cyan-500 text-slate-950' : 'text-slate-300'
-                }`}
-              >
-                Front Anatomy
-              </button>
-              <button
-                type="button"
-                onClick={() => setBodyView('back')}
-                className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
-                  bodyView === 'back' ? 'bg-cyan-500 text-slate-950' : 'text-slate-300'
-                }`}
-              >
-                Back Anatomy
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2 text-[10px] font-bold">
-              <span className="text-emerald-300">● Strong</span>
-              <span className="text-amber-300">● Solid</span>
-              <span className="text-orange-300">● Needs Work</span>
-              <span className="text-red-400">● Priority</span>
-            </div>
-          </div>
-
-          {/* High-Detail Interactive Glowing Digital Human Figure SVG */}
-          <svg viewBox="0 0 360 560" className="relative z-10 w-full max-w-[330px] h-[465px] select-none">
-            <defs>
-              <linearGradient id="holoBodyGrad" x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stopColor="#38E8FF" stopOpacity="0.28" />
-                <stop offset="50%" stopColor="#0E4A9E" stopOpacity="0.34" />
-                <stop offset="100%" stopColor="#38E8FF" stopOpacity="0.24" />
-              </linearGradient>
-              <filter id="muscleGlow" x="-35%" y="-35%" width="170%" height="170%">
-                <feGaussianBlur stdDeviation="5.5" result="blur" />
-                <feMerge>
-                  <feMergeNode in="blur" />
-                  <feMergeNode in="SourceGraphic" />
-                </feMerge>
-              </filter>
-            </defs>
-
-            {/* Subtle Cybernetic Calibration Grid & Height Ruler */}
-            <line x1="28" y1="36" x2="28" y2="532" stroke="rgba(56,189,248,0.28)" strokeDasharray="3 4" />
-            <text x="16" y="290" fill="#38BDF8" fontSize="10" fontFamily="monospace" transform="rotate(-90 16 290)" textAnchor="middle">
-              HEIGHT {editing ? height : plan.height} · {report.weightLbs} LBS
-            </text>
-            <ellipse cx="180" cy="534" rx="88" ry="12" fill="none" stroke="rgba(0,229,255,0.45)" strokeWidth="1.5" />
-            <ellipse cx="180" cy="534" rx="58" ry="7" fill="rgba(0,229,255,0.12)" stroke="rgba(0,229,255,0.3)" />
-
-            {/* Sculpted Realistic Human Silhouette Shell (Glowing Cyan X-Ray Rim) */}
-            <g stroke="#58F2FF" strokeWidth="1.8" fill="url(#holoBodyGrad)">
-              {/* Head & Jaw */}
-              <path d="M180 28 C162 28 153 42 154 60 C155 77 166 93 180 95 C194 93 205 77 206 60 C207 42 198 28 180 28 Z" />
-              {/* Neck & Traps */}
-              <path d="M167 92 L164 112 L134 126 L124 140 L236 140 L226 126 L196 112 L193 92 Z" />
-              {/* Torso & Pelvis */}
-              <path d="M124 140 C122 175 130 212 140 248 C134 272 132 294 136 314 L177 322 L183 322 L224 314 C228 294 226 272 220 248 C230 212 238 175 236 140 Z" />
-              {/* Left Arm & Hand */}
-              <path d="M124 140 C108 152 100 185 96 222 C90 258 84 290 79 318 C75 332 82 344 90 342 C98 340 100 326 102 315 C110 288 117 254 122 220 C125 195 128 168 134 148 Z" />
-              {/* Right Arm & Hand */}
-              <path d="M236 140 C252 152 260 185 264 222 C270 258 276 290 281 318 C285 332 278 344 270 342 C262 340 260 326 258 315 C250 288 243 254 238 220 C235 195 232 168 226 148 Z" />
-              {/* Left Leg & Foot */}
-              <path d="M136 314 C132 358 136 402 142 434 C140 468 142 500 144 522 L130 532 L162 532 L164 518 C168 492 170 460 168 430 C172 396 176 356 177 322 Z" />
-              {/* Right Leg & Foot */}
-              <path d="M224 314 C228 358 224 402 218 434 C220 468 218 500 216 522 L230 532 L198 532 L196 518 C192 492 190 460 192 430 C188 396 184 356 183 322 Z" />
-            </g>
-
-            {/* Luminous Internal Spinal Axis */}
-            <line x1="180" y1="100" x2="180" y2="306" stroke="rgba(125,211,252,0.55)" strokeWidth="2.5" strokeDasharray="5 5" />
-
-            {/* Interactive Color-Coded Muscle Groups (Green / Yellow / Orange / Red) */}
-            {bodyView === 'front' ? (
-              <g filter="url(#muscleGlow)">
-                {/* Shoulders (Deltoids L & R) */}
-                <g onClick={() => setSelectedMuscleId('shoulders')} className="cursor-pointer">
-                  <ellipse cx="122" cy="148" rx="18" ry="22" fill={tierFill('shoulders')} fillOpacity={selectedMuscleId === 'shoulders' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'shoulders' ? 2 : 0.6} />
-                  <ellipse cx="238" cy="148" rx="18" ry="22" fill={tierFill('shoulders')} fillOpacity={selectedMuscleId === 'shoulders' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'shoulders' ? 2 : 0.6} />
-                </g>
-
-                {/* Chest (Pectorals L & R) */}
-                <g onClick={() => setSelectedMuscleId('chest')} className="cursor-pointer">
-                  <path d="M138 148 Q160 140 177 152 L177 192 Q154 198 136 184 Z" fill={tierFill('chest')} fillOpacity={selectedMuscleId === 'chest' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'chest' ? 2 : 0.6} />
-                  <path d="M222 148 Q200 140 183 152 L183 192 Q206 198 224 184 Z" fill={tierFill('chest')} fillOpacity={selectedMuscleId === 'chest' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'chest' ? 2 : 0.6} />
-                </g>
-
-                {/* Core & Obliques */}
-                <g onClick={() => setSelectedMuscleId('coreObliques')} className="cursor-pointer">
-                  <rect x="150" y="198" width="60" height="84" rx="18" fill={tierFill('coreObliques')} fillOpacity={selectedMuscleId === 'coreObliques' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'coreObliques' ? 2 : 0.6} />
-                </g>
-
-                {/* Forearms & Grip (L & R) */}
-                <g onClick={() => setSelectedMuscleId('forearmsGrip')} className="cursor-pointer">
-                  <path d="M98 232 L114 236 L102 314 L84 310 Z" fill={tierFill('forearmsGrip')} fillOpacity={selectedMuscleId === 'forearmsGrip' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'forearmsGrip' ? 2 : 0.6} />
-                  <path d="M262 232 L246 236 L258 314 L276 310 Z" fill={tierFill('forearmsGrip')} fillOpacity={selectedMuscleId === 'forearmsGrip' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'forearmsGrip' ? 2 : 0.6} />
-                </g>
-
-                {/* Quads (L & R) */}
-                <g onClick={() => setSelectedMuscleId('quads')} className="cursor-pointer">
-                  <path d="M139 318 C136 356 140 398 147 424 L166 424 C171 392 174 354 174 322 Z" fill={tierFill('quads')} fillOpacity={selectedMuscleId === 'quads' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'quads' ? 2 : 0.6} />
-                  <path d="M221 318 C224 356 220 398 213 424 L194 424 C189 392 186 354 186 322 Z" fill={tierFill('quads')} fillOpacity={selectedMuscleId === 'quads' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'quads' ? 2 : 0.6} />
-                </g>
-
-                {/* Calves (L & R) */}
-                <g onClick={() => setSelectedMuscleId('calves')} className="cursor-pointer">
-                  <ellipse cx="154" cy="472" rx="12" ry="34" fill={tierFill('calves')} fillOpacity={selectedMuscleId === 'calves' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'calves' ? 2 : 0.6} />
-                  <ellipse cx="206" cy="472" rx="12" ry="34" fill={tierFill('calves')} fillOpacity={selectedMuscleId === 'calves' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'calves' ? 2 : 0.6} />
-                </g>
-              </g>
-            ) : (
-              <g filter="url(#muscleGlow)">
-                {/* Rear Deltoids / Shoulders */}
-                <g onClick={() => setSelectedMuscleId('shoulders')} className="cursor-pointer">
-                  <ellipse cx="122" cy="148" rx="18" ry="22" fill={tierFill('shoulders')} fillOpacity={selectedMuscleId === 'shoulders' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'shoulders' ? 2 : 0.6} />
-                  <ellipse cx="238" cy="148" rx="18" ry="22" fill={tierFill('shoulders')} fillOpacity={selectedMuscleId === 'shoulders' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'shoulders' ? 2 : 0.6} />
-                </g>
-
-                {/* Upper Back & Lats */}
-                <g onClick={() => setSelectedMuscleId('upperBack')} className="cursor-pointer">
-                  <path d="M134 140 L226 140 L214 238 L180 250 L146 238 Z" fill={tierFill('upperBack')} fillOpacity={selectedMuscleId === 'upperBack' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'upperBack' ? 2 : 0.6} />
-                </g>
-
-                {/* Glutes & Hamstrings (Posterior Chain) */}
-                <g onClick={() => setSelectedMuscleId('glutesHamstrings')} className="cursor-pointer">
-                  <ellipse cx="158" cy="300" rx="22" ry="24" fill={tierFill('glutesHamstrings')} fillOpacity={selectedMuscleId === 'glutesHamstrings' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'glutesHamstrings' ? 2 : 0.6} />
-                  <ellipse cx="202" cy="300" rx="22" ry="24" fill={tierFill('glutesHamstrings')} fillOpacity={selectedMuscleId === 'glutesHamstrings' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'glutesHamstrings' ? 2 : 0.6} />
-                  <path d="M140 326 L173 326 L166 420 L145 420 Z" fill={tierFill('glutesHamstrings')} fillOpacity={selectedMuscleId === 'glutesHamstrings' ? 0.88 : 0.62} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'glutesHamstrings' ? 2 : 0.6} />
-                  <path d="M220 326 L187 326 L194 420 L215 420 Z" fill={tierFill('glutesHamstrings')} fillOpacity={selectedMuscleId === 'glutesHamstrings' ? 0.88 : 0.62} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'glutesHamstrings' ? 2 : 0.6} />
-                </g>
-
-                {/* Forearms */}
-                <g onClick={() => setSelectedMuscleId('forearmsGrip')} className="cursor-pointer">
-                  <path d="M98 232 L114 236 L102 314 L84 310 Z" fill={tierFill('forearmsGrip')} fillOpacity={selectedMuscleId === 'forearmsGrip' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'forearmsGrip' ? 2 : 0.6} />
-                  <path d="M262 232 L246 236 L258 314 L276 310 Z" fill={tierFill('forearmsGrip')} fillOpacity={selectedMuscleId === 'forearmsGrip' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'forearmsGrip' ? 2 : 0.6} />
-                </g>
-
-                {/* Calves */}
-                <g onClick={() => setSelectedMuscleId('calves')} className="cursor-pointer">
-                  <ellipse cx="154" cy="472" rx="13" ry="36" fill={tierFill('calves')} fillOpacity={selectedMuscleId === 'calves' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'calves' ? 2 : 0.6} />
-                  <ellipse cx="206" cy="472" rx="13" ry="36" fill={tierFill('calves')} fillOpacity={selectedMuscleId === 'calves' ? 0.92 : 0.68} stroke="#FFFFFF" strokeWidth={selectedMuscleId === 'calves' ? 2 : 0.6} />
-                </g>
-              </g>
-            )}
-          </svg>
-
-          <div className="relative z-10 text-[11px] text-slate-400">
-            Tap any glowing muscle group on the figure to inspect exact lift benchmarks & exercises
-          </div>
-        </div>
-
-        {/* Right HUD: Selected Muscle Drilldown + Full 8-Muscle Benchmark Matrix */}
-        <div className="xl:col-span-4 space-y-4">
-          {selectedMuscle && (
-            <div className="hud-panel rounded-2xl p-4 space-y-3 border-cyan-400/35">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">
-                    Selected Muscle Group
-                  </div>
-                  <h3 className="text-base font-bold text-white">{selectedMuscle.label}</h3>
-                  <p className="text-[11px] text-slate-400">{selectedMuscle.liftLabel}</p>
-                </div>
-                <span
-                  className={`px-2.5 py-1 rounded-xl text-xs font-black font-mono border ${POWER_TIER_COLORS[selectedMuscle.tier].bgClass} ${POWER_TIER_COLORS[selectedMuscle.tier].textClass}`}
-                >
-                  {selectedMuscle.ratioPct}%
-                </span>
-              </div>
-
-              {/* Current vs Comparable Average Bar */}
-              <div className="rounded-xl bg-slate-950/90 border border-slate-800 p-3 space-y-2 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Athlete Max Lift:</span>
-                  <span className="font-mono font-bold text-white">{selectedMuscle.currentLbs} lbs</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Comparable Avg ({plan.height} / {plan.weightLbs} lbs):</span>
-                  <span className="font-mono font-bold text-cyan-300">{selectedMuscle.comparableAvgLbs} lbs</span>
-                </div>
-                <div className="h-2 w-full rounded-full bg-slate-800 overflow-hidden">
-                  <div
-                    className="h-full rounded-full transition-all"
-                    style={{
-                      width: `${Math.min(100, selectedMuscle.ratioPct)}%`,
-                      backgroundColor: POWER_TIER_COLORS[selectedMuscle.tier].hex,
-                    }}
-                  />
-                </div>
-                <div className="text-[11px] text-slate-300">
-                  {selectedMuscle.gapLbs > 0
-                    ? `Needs +${selectedMuscle.gapLbs} lbs to reach comparable athlete benchmark.`
-                    : `Exceeds comparable athlete average by +${selectedMuscle.currentLbs - selectedMuscle.comparableAvgLbs} lbs!`}
-                </div>
-              </div>
-
-              <p className="text-xs text-slate-300 leading-relaxed">
-                <strong className="text-cyan-200">Baseball Impact:</strong> {selectedMuscle.baseballImpact}
-              </p>
-
-              <div className="space-y-1">
-                <div className="text-[11px] font-bold text-emerald-300 flex items-center gap-1">
-                  <Dumbbell className="w-3.5 h-3.5" /> Recommended Baseball Lifts
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {selectedMuscle.recommendedExercises.map((ex) => (
-                    <span
-                      key={ex}
-                      className="rounded-lg bg-slate-900 border border-slate-700 px-2 py-1 text-[11px] text-slate-200"
-                    >
-                      {ex}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* All 8 Muscle Groups Quick Matrix */}
-          <div className="hud-panel rounded-2xl p-4 space-y-2">
-            <div className="text-xs font-bold text-white flex items-center gap-1.5 mb-1">
-              <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-              All Muscle Group Ratings
-            </div>
-            <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
-              {report.muscles.map((m) => {
-                const st = POWER_TIER_COLORS[m.tier];
-                const active = selectedMuscleId === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedMuscleId(m.id);
-                      if (m.id === 'upperBack' || m.id === 'glutesHamstrings') setBodyView('back');
-                      else if (m.id === 'chest' || m.id === 'coreObliques' || m.id === 'quads') setBodyView('front');
-                    }}
-                    className={`w-full flex items-center justify-between rounded-xl px-3 py-2 text-xs border transition ${
-                      active
-                        ? 'bg-cyan-500/15 border-cyan-400/60'
-                        : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
-                    }`}
-                  >
-                    <span className="font-semibold text-white flex items-center gap-2">
-                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: st.hex }} />
-                      {m.label}
-                    </span>
-                    <span className={`font-mono font-bold ${st.textClass}`}>
-                      {m.currentLbs}/{m.comparableAvgLbs} lbs
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
+        {/* Bottom Luminous Telemetry Bar */}
+        <HoloTelemetryBar
+          leftLabel={`STRENGTH READINESS INDEX · ${report.overallStrengthScore}% OF COMPARABLE ATHLETE AVG`}
+          rightLabel={`LOWER ${lowerAvg}% · UPPER ${upperAvg}% · CORE/GRIP ${coreGripAvg}%`}
+          progressPct={Math.min(100, report.overallStrengthScore)}
+          secondaryPct={Math.min(100, lowerAvg)}
+        />
       </div>
     </div>
   );
