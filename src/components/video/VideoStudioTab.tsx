@@ -751,8 +751,9 @@ export const VideoStudioTab: React.FC<VideoStudioTabProps> = ({
           </div>
         )}
 
-        {/* Live Camera Overlay OR Active Video + S-Pen Canvas */}
-        <div className="relative rounded-2xl overflow-hidden bg-black border border-cyan-500/25 aspect-video flex items-center justify-center">
+        {/* Live Camera Overlay OR Active Video + Controls Glued Directly Underneath (No Scrolling!) */}
+        <div className="rounded-2xl overflow-hidden bg-black border border-cyan-500/25 shadow-xl">
+          <div className="relative h-[340px] sm:h-[420px] lg:h-[450px] flex items-center justify-center bg-black">
           {isLiveCameraOpen ? (
             <>
               <video ref={livePreviewRef} muted playsInline className="w-full h-full object-cover" />
@@ -831,9 +832,38 @@ export const VideoStudioTab: React.FC<VideoStudioTabProps> = ({
               <p className="text-xs">Tap Record Live or Import Video to start analyzing swings & throws.</p>
             </div>
           )}
+          </div>
+
+          {/* Play, Rewind, Slow-Mo, Slider, S-Pen Draw & Voiceover Glued Directly Under Video */}
+          <BottomControlDock
+            compact
+            isPlaying={isPlaying}
+            currentTimeSec={currentTimeSec}
+            durationSec={durationSec}
+            playbackRate={playbackRate}
+            drawMode={drawMode}
+            isRecordingVoiceover={isRecordingVoiceover}
+            voiceoverElapsedSec={voiceoverElapsedSec}
+            phases={activeVideo?.report?.phases}
+            activeView="video"
+            canRecordVoiceover={isCoach}
+            onTogglePlay={() => onPlayingChange(!isPlaying)}
+            onRewind={() => handleSeek(Math.max(0, currentTimeSec - 0.5))}
+            onStepFrame={(dir) => handleSeek(currentTimeSec + dir * 0.04)}
+            onSeek={handleSeek}
+            onChangeRate={(rate) => {
+              onPlaybackRateChange(rate);
+              recordBreakdownEvent({ videoTimeSec: currentTimeSec, playbackRate: rate, activeTab: 'video' });
+            }}
+            onToggleDraw={onToggleDraw}
+            onToggleVoiceover={handleToggleVoiceover}
+            onSwitchView={(target) => {
+              if (target === 'deep-analysis') onSwitchToDeepAnalysis();
+            }}
+          />
         </div>
 
-        {/* Single-Rep Trim Window Bar (keeps MediaPipe fast on long/240fps clips) */}
+        {/* Single-Rep Trim Window Bar (placed below controls so video + playback stay together) */}
         {activeVideo && activeVideo.durationSec > 2 && (
           <div className="hud-panel rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
             <span className="font-semibold text-slate-300 inline-flex items-center gap-1.5">
@@ -884,33 +914,6 @@ export const VideoStudioTab: React.FC<VideoStudioTabProps> = ({
             </div>
           </div>
         )}
-
-        {/* Fixed Coach-Specified Bottom Controls */}
-        <BottomControlDock
-          isPlaying={isPlaying}
-          currentTimeSec={currentTimeSec}
-          durationSec={durationSec}
-          playbackRate={playbackRate}
-          drawMode={drawMode}
-          isRecordingVoiceover={isRecordingVoiceover}
-          voiceoverElapsedSec={voiceoverElapsedSec}
-          phases={activeVideo?.report?.phases}
-          activeView="video"
-          canRecordVoiceover={isCoach}
-          onTogglePlay={() => onPlayingChange(!isPlaying)}
-          onRewind={() => handleSeek(Math.max(0, currentTimeSec - 0.5))}
-          onStepFrame={(dir) => handleSeek(currentTimeSec + dir * 0.04)}
-          onSeek={handleSeek}
-          onChangeRate={(rate) => {
-            onPlaybackRateChange(rate);
-            recordBreakdownEvent({ videoTimeSec: currentTimeSec, playbackRate: rate, activeTab: 'video' });
-          }}
-          onToggleDraw={onToggleDraw}
-          onToggleVoiceover={handleToggleVoiceover}
-          onSwitchView={(target) => {
-            if (target === 'deep-analysis') onSwitchToDeepAnalysis();
-          }}
-        />
       </div>
 
       {/* Right Sidebar: Student Saved Video Library + Voiceover Breakdowns */}

@@ -167,40 +167,40 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
             )}
           </div>
 
-          {/* 4 Live Rotating Radar Gauges */}
-          <div className="flex items-center gap-4">
+          {/* 4 Live Rotating Radar Gauges (compact so stage + controls sit on one screen) */}
+          <div className="flex items-center gap-3">
             <HoloRadarGauge
               value={report.overallScore}
               unit="%"
-              label="Power Score"
+              label="Power"
               sublabel={report.overallTier}
               colorHex={overallStyle.hex}
-              size={66}
+              size={54}
             />
             <HoloRadarGauge
               value={activeWeight.rearPct}
               unit="%"
-              label="Rear Load"
+              label="Rear"
               sublabel="BACK"
               colorHex="#38f6ff"
-              size={66}
+              size={54}
             />
             <HoloRadarGauge
               value={activeWeight.frontPct}
               unit="%"
-              label="Front Shift"
+              label="Front"
               sublabel="LEAD"
               colorHex="#22c55e"
-              size={66}
+              size={54}
             />
             <HoloRadarGauge
               value={report.hipShoulderSeparationDeg}
               max={60}
               unit="°"
-              label="Coil Sep"
-              sublabel="X-FAC"
+              label="Coil"
+              sublabel="SEP"
               colorHex="#a78bfa"
-              size={66}
+              size={54}
             />
           </div>
         </div>
@@ -287,11 +287,14 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
             </HoloCornerFrame>
           </div>
 
-          {/* Center Main Holographic Stage (1:1 Digitalized Video OR 360° 3D Hologram) */}
-          <div className="xl:col-span-6 relative rounded-xl overflow-hidden border border-cyan-400/40 min-h-[470px] flex flex-col bg-[#010611] shadow-[0_0_32px_rgba(0,212,255,0.16)]">
+          {/* Center Main Holographic Stage + Controls Glued Directly Underneath (No Scrolling Needed!) */}
+          <div className="xl:col-span-6 relative rounded-xl overflow-hidden border border-cyan-400/40 flex flex-col bg-[#010611] shadow-[0_0_32px_rgba(0,212,255,0.16)]">
             {/* Corner L-brackets on stage */}
             <span className="pointer-events-none absolute top-0 left-0 w-4 h-4 border-t-2 border-l-2 border-cyan-300 z-30" />
             <span className="pointer-events-none absolute top-0 right-0 w-4 h-4 border-t-2 border-r-2 border-cyan-300 z-30" />
+
+            {/* Viewport Container (sized so video/hologram + Play/Rewind/Slider all fit on one screen!) */}
+            <div className="relative h-[370px] sm:h-[420px]">
 
             {/* Mode & Camera HUD Bar */}
             <div className="absolute top-3 left-3 z-30 flex flex-wrap items-center gap-1 rounded-lg bg-[#020a18]/90 border border-cyan-400/40 p-1 backdrop-blur">
@@ -376,7 +379,6 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
               <span className="text-emerald-300">OPTIMAL</span>
             </div>
 
-            <div className="flex-1 relative">
               {renderMode === 'digitalized-video' && resolvedVideoUrl ? (
                 <VideoDigitalizedStage
                   clipId={video.id}
@@ -425,12 +427,12 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
               />
             </div>
 
-            <div className="bg-[#020917] border-t border-cyan-400/25 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-cyan-200/80">
+            <div className="bg-[#020917] border-t border-cyan-400/25 px-3.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-cyan-200/80">
               <span>
                 {renderMode === 'digitalized-video'
                   ? '1:1 SILHOUETTE HOLOGRAM · REAL VIDEO MIMIC'
                   : renderMode === 'holo-human'
-                    ? 'SCULPTED MUSCLE-TONE HOLO HUMAN · LIVE POSE RIG'
+                    ? 'VOLUMETRIC HOLO ATHLETE · LIVE POSE RIG'
                     : '3D METRIC HOLOGRAM · DRAG TO ORBIT 360°'}
               </span>
               <div className="flex items-center gap-3">
@@ -453,6 +455,33 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
                 </span>
               </div>
             </div>
+
+            {/* Play, Rewind, Slow-Mo, Slider & S-Pen Controls Directly Under Video/Hologram! */}
+            <BottomControlDock
+              compact
+              isPlaying={isPlaying}
+              currentTimeSec={currentTimeSec}
+              durationSec={video.durationSec}
+              playbackRate={playbackRate}
+              drawMode={drawMode}
+              isRecordingVoiceover={false}
+              voiceoverElapsedSec={0}
+              phases={report.phases}
+              activeView="deep-analysis"
+              canRecordVoiceover={false}
+              onTogglePlay={() => onPlayingChange(!isPlaying)}
+              onRewind={() => onTimeChange(Math.max(0, currentTimeSec - 0.5))}
+              onStepFrame={(dir) =>
+                onTimeChange(Math.max(0, Math.min(video.durationSec, currentTimeSec + dir * 0.04)))
+              }
+              onSeek={onTimeChange}
+              onChangeRate={onPlaybackRateChange}
+              onToggleDraw={onToggleDraw}
+              onToggleVoiceover={() => undefined}
+              onSwitchView={(target) => {
+                if (target === 'video') onSwitchToVideo();
+              }}
+            />
           </div>
 
           {/* Right Console: Power-Loss Diagnostic Matrix & Priority Coaching Cue */}
@@ -506,32 +535,6 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
           secondaryPct={activeWeight.frontPct}
         />
       </div>
-
-      {/* Shared Intuitive Bottom Controls */}
-      <BottomControlDock
-        isPlaying={isPlaying}
-        currentTimeSec={currentTimeSec}
-        durationSec={video.durationSec}
-        playbackRate={playbackRate}
-        drawMode={drawMode}
-        isRecordingVoiceover={false}
-        voiceoverElapsedSec={0}
-        phases={report.phases}
-        activeView="deep-analysis"
-        canRecordVoiceover={false}
-        onTogglePlay={() => onPlayingChange(!isPlaying)}
-        onRewind={() => onTimeChange(Math.max(0, currentTimeSec - 0.5))}
-        onStepFrame={(dir) =>
-          onTimeChange(Math.max(0, Math.min(video.durationSec, currentTimeSec + dir * 0.04)))
-        }
-        onSeek={onTimeChange}
-        onChangeRate={onPlaybackRateChange}
-        onToggleDraw={onToggleDraw}
-        onToggleVoiceover={() => undefined}
-        onSwitchView={(target) => {
-          if (target === 'video') onSwitchToVideo();
-        }}
-      />
     </div>
   );
 };

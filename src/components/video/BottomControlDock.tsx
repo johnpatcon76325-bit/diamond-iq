@@ -25,6 +25,7 @@ interface BottomControlDockProps {
   phases?: PhaseMarker[];
   activeView: 'video' | 'deep-analysis';
   canRecordVoiceover: boolean;
+  compact?: boolean;
   onTogglePlay: () => void;
   onRewind: () => void;
   onStepFrame: (dir: -1 | 1) => void;
@@ -55,6 +56,7 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
   phases = [],
   activeView,
   canRecordVoiceover,
+  compact = false,
   onTogglePlay,
   onRewind,
   onStepFrame,
@@ -71,7 +73,13 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
   };
 
   return (
-    <div className="hud-panel rounded-2xl p-3 sm:p-4 space-y-3 select-none">
+    <div
+      className={
+        compact
+          ? 'bg-[#020a18] border-t border-cyan-400/30 px-3 py-2.5 space-y-2 select-none'
+          : 'hud-panel rounded-2xl p-3 sm:p-4 space-y-3 select-none'
+      }
+    >
       {/* Frame Scrub Slider with Phase Markers */}
       <div className="space-y-1.5">
         <div className="relative pt-1">
