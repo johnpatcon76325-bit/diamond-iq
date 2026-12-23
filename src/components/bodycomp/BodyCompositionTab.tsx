@@ -1,10 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { Activity, Calculator, Dumbbell, Edit3, Rotate3D, Save, ShieldAlert } from 'lucide-react';
+import { Activity, Calculator, Dumbbell, Edit3, MousePointerClick, Save, ShieldAlert } from 'lucide-react';
 import type {
   BodyCompPlan,
   MaxLiftInputs,
   MuscleGroupId,
-  PowerTier,
   StudentProfile,
 } from '../../types/domain';
 import {
@@ -18,7 +17,7 @@ import {
   HoloSpinalCoreScanner,
   HoloTelemetryBar,
 } from '../hologram/SciFiHudWidgets';
-import { BodyCompHologram3D, type BodyCompCameraView } from './BodyCompHologram3D';
+import { BodyCompMuscleCanvas, type AnatomyView } from './BodyCompMuscleCanvas';
 
 interface BodyCompositionTabProps {
   student: StudentProfile;
@@ -44,7 +43,7 @@ export const BodyCompositionTab: React.FC<BodyCompositionTabProps> = ({
   isCoach,
   onSavePlan,
 }) => {
-  const [cameraView, setCameraView] = useState<BodyCompCameraView>('front');
+  const [anatomyView, setAnatomyView] = useState<AnatomyView>('front');
   const [selectedMuscleId, setSelectedMuscleId] = useState<MuscleGroupId>('shoulders');
   const [editing, setEditing] = useState(false);
 
@@ -80,11 +79,6 @@ export const BodyCompositionTab: React.FC<BodyCompositionTabProps> = ({
     () => Object.fromEntries(report.muscles.map((m) => [m.id, m])),
     [report.muscles]
   );
-  const muscleTiers = useMemo(() => {
-    const out = {} as Record<MuscleGroupId, PowerTier>;
-    for (const m of report.muscles) out[m.id] = m.tier;
-    return out;
-  }, [report.muscles]);
 
   const selectedMuscle = byId[selectedMuscleId] ?? report.muscles[0];
   const overallStyle = POWER_TIER_COLORS[report.overallTier];
@@ -102,10 +96,10 @@ export const BodyCompositionTab: React.FC<BodyCompositionTabProps> = ({
 
   const selectMuscleAndFocus = (id: MuscleGroupId) => {
     setSelectedMuscleId(id);
-    if (id === 'upperBack' || id === 'glutesHamstrings' || id === 'calves') {
-      setCameraView('back');
+    if (id === 'upperBack' || id === 'glutesHamstrings') {
+      setAnatomyView('back');
     } else if (id === 'chest' || id === 'coreObliques' || id === 'quads') {
-      setCameraView('front');
+      setAnatomyView('front');
     }
   };
 
@@ -391,34 +385,33 @@ export const BodyCompositionTab: React.FC<BodyCompositionTabProps> = ({
               )}
               <div className="mt-2.5 pt-2 border-t border-cyan-500/15 flex items-center gap-1.5 text-[10px] text-amber-300/90">
                 <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                <span>Tap any target to auto-rotate the 3D hologram.</span>
+                <span>Hover any muscle on the body to see lifts; tap to flip & inspect.</span>
               </div>
             </HoloCornerFrame>
           </div>
 
-          {/* Center Column: Full-Height Interactive 3D WebGL Holographic Human */}
+          {/* Center Column: Photorealistic Sculpted Human Anatomy with Integrated Smooth Muscle Gradient */}
           <div className="xl:col-span-5 relative rounded-xl border border-cyan-400/40 bg-[#010713] p-2 shadow-[0_0_38px_rgba(0,212,255,0.18)]">
             <span className="pointer-events-none absolute top-0 left-0 w-4 h-4 border-t-2 border-l-2 border-cyan-300 z-30" />
             <span className="pointer-events-none absolute top-0 right-0 w-4 h-4 border-t-2 border-r-2 border-cyan-300 z-30" />
             <span className="pointer-events-none absolute bottom-0 left-0 w-4 h-4 border-b-2 border-l-2 border-cyan-300 z-30" />
             <span className="pointer-events-none absolute bottom-0 right-0 w-4 h-4 border-b-2 border-r-2 border-cyan-300 z-30" />
 
-            {/* Top View Preset Bar + Color Legend */}
+            {/* Top View Toggle + Continuous Gradient Legend */}
             <div className="flex flex-wrap items-center justify-between gap-2 px-1 pb-2">
               <div className="inline-flex rounded-lg bg-[#020a18] border border-cyan-400/35 p-0.5">
                 {(
                   [
-                    { id: 'front', label: 'Front' },
-                    { id: 'back', label: 'Back' },
-                    { id: 'threeQuarter', label: '3/4 Orbit' },
+                    { id: 'front', label: 'Front Anatomy' },
+                    { id: 'back', label: 'Back Anatomy' },
                   ] as const
                 ).map((v) => (
                   <button
                     key={v.id}
                     type="button"
-                    onClick={() => setCameraView(v.id)}
-                    className={`px-2.5 py-1 rounded text-[11px] font-mono font-bold transition ${
-                      cameraView === v.id
+                    onClick={() => setAnatomyView(v.id)}
+                    className={`px-3 py-1 rounded text-[11px] font-mono font-bold transition ${
+                      anatomyView === v.id
                         ? 'bg-cyan-400 text-slate-950 shadow-[0_0_10px_rgba(56,246,255,0.6)]'
                         : 'text-cyan-200 hover:text-white'
                     }`}
@@ -428,27 +421,32 @@ export const BodyCompositionTab: React.FC<BodyCompositionTabProps> = ({
                 ))}
               </div>
 
-              <div className="flex items-center gap-2 text-[10px] font-mono font-bold">
-                <span className="text-emerald-300">● STRONG</span>
-                <span className="text-amber-300">● SOLID</span>
-                <span className="text-orange-300">● WORK</span>
-                <span className="text-red-400">● PRIORITY</span>
+              <div className="flex items-center gap-2 text-[9px] font-mono font-bold">
+                <span className="text-red-400">PRIORITY</span>
+                <span
+                  className="w-20 h-2 rounded-full inline-block"
+                  style={{
+                    background:
+                      'linear-gradient(90deg, #ef3030 0%, #f97316 34%, #eec612 67%, #18d666 100%)',
+                  }}
+                />
+                <span className="text-emerald-300">ELITE</span>
               </div>
             </div>
 
-            <BodyCompHologram3D
+            <BodyCompMuscleCanvas
+              view={anatomyView}
               heightLabel={editing ? height : plan.height}
               weightLbs={report.weightLbs}
               bmi={report.bmi}
-              muscleTiers={muscleTiers}
+              muscles={report.muscles}
               selectedMuscleId={selectedMuscleId}
-              cameraView={cameraView}
               onSelectMuscle={selectMuscleAndFocus}
             />
 
             <div className="pt-2 px-2 flex items-center justify-between text-[10px] font-mono text-cyan-300/80">
               <span className="inline-flex items-center gap-1">
-                <Rotate3D className="w-3.5 h-3.5" /> DRAG TO ORBIT 360° · CLICK MUSCLES
+                <MousePointerClick className="w-3.5 h-3.5" /> HOVER MUSCLES FOR LIFTS · CLICK TO PIN
               </span>
               <span className="uppercase text-white font-bold">ACTIVE: {selectedMuscle?.label}</span>
             </div>

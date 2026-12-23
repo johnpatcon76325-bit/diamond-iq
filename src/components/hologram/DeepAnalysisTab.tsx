@@ -350,20 +350,17 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
               )}
             </div>
 
-            {/* Color Legend Top-Right */}
-            <div className="absolute top-3 right-3 z-30 hidden sm:flex items-center gap-2 rounded-lg bg-[#020a18]/90 border border-cyan-400/30 px-2.5 py-1.5 text-[10px] font-mono font-bold">
-              <span className="flex items-center gap-1 text-emerald-300">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_6px_#22c55e]" /> OPTIMAL
-              </span>
-              <span className="flex items-center gap-1 text-amber-300">
-                <span className="w-2 h-2 rounded-full bg-amber-400" /> MILD
-              </span>
-              <span className="flex items-center gap-1 text-orange-300">
-                <span className="w-2 h-2 rounded-full bg-orange-500" /> LEAK
-              </span>
-              <span className="flex items-center gap-1 text-red-400">
-                <span className="w-2 h-2 rounded-full bg-red-500 shadow-[0_0_6px_#ef4444]" /> LOSS
-              </span>
+            {/* Continuous Power-Transfer Gradient Legend Top-Right */}
+            <div className="absolute top-3 right-3 z-30 hidden sm:flex items-center gap-2 rounded-lg bg-[#020a18]/90 border border-cyan-400/30 px-2.5 py-1.5 text-[9px] font-mono font-bold">
+              <span className="text-red-400">LOSS</span>
+              <span
+                className="w-20 h-2 rounded-full inline-block"
+                style={{
+                  background:
+                    'linear-gradient(90deg, #ef3030 0%, #f97316 34%, #eec612 67%, #18d666 100%)',
+                }}
+              />
+              <span className="text-emerald-300">OPTIMAL</span>
             </div>
 
             <div className="flex-1 relative">
@@ -386,6 +383,9 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
                   handedness={video.handedness}
                   athleteWeightLbs={athleteWeightLbs}
                   jointTiers={activeJointTiers}
+                  zoneScores={Object.fromEntries(
+                    report.jointDiagnostics.map((d) => [d.zone, d.score])
+                  ) as Record<'rearHip' | 'pelvisCore' | 'frontKnee' | 'shoulders' | 'handsArm', number>}
                   rearLoadPct={activeWeight.rearPct}
                   frontLoadPct={activeWeight.frontPct}
                   cameraPreset={cameraPreset}

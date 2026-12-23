@@ -4,6 +4,7 @@ import {
   landmarksToHologramPose,
   POWER_TIER_COLORS,
   sampleKineticPathPoints,
+  scoreToGradientRgb,
 } from '../hologramUtils';
 import { generatePoseSequence } from '../../../data/sampleData';
 
@@ -71,5 +72,21 @@ describe('Hologram Retargeting & Power-Loss Visual Mapping', () => {
     expect(shWidth).toBeGreaterThan(0.32);
     expect(shWidth).toBeLessThan(0.55);
     expect(pose.joints[0].y).toBeGreaterThan(1.5);
+  });
+
+  it('produces a smooth continuous Red -> Orange -> Yellow -> Green gradient', () => {
+    const red = scoreToGradientRgb(28);
+    const orange = scoreToGradientRgb(52);
+    const yellow = scoreToGradientRgb(74);
+    const green = scoreToGradientRgb(95);
+
+    expect(red[0]).toBeGreaterThan(200);
+    expect(red[1]).toBeLessThan(80);
+    expect(orange[0]).toBeGreaterThan(220);
+    expect(orange[1]).toBeGreaterThan(95);
+    expect(yellow[0]).toBeGreaterThan(200);
+    expect(yellow[1]).toBeGreaterThan(180);
+    expect(green[1]).toBeGreaterThan(200);
+    expect(green[0]).toBeLessThan(60);
   });
 });

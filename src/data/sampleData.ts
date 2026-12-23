@@ -847,7 +847,7 @@ export function createInitialDemoState(): DemoSeedState {
         trapBarDeadliftLbs: 315,
         benchPressLbs: 175,
         bentOverRowLbs: 155,
-        overheadPressLbs: 85,
+        overheadPressLbs: 76,
         rotationalPowerLbs: 72,
         gripLbs: 118,
         calfRaiseLbs: 190,

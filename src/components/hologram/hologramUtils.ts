@@ -63,6 +63,45 @@ export const POWER_TIER_COLORS: Record<
   },
 };
 
+/**
+ * Smooth continuous thermal/kinetic gradient (0..100+):
+ * Red (<38) -> smooth fade to Orange (52) -> smooth fade to Yellow (72) -> smooth fade to Green (90+).
+ * Used across Body Comp and Deep Analysis so colors integrate organically into the human figure
+ * without harsh edges or awkward circles.
+ */
+export function scoreToGradientRgb(score: number): [number, number, number] {
+  const s = Math.max(0, Math.min(115, Number.isFinite(score) ? score : 70));
+  const stops: { at: number; rgb: [number, number, number] }[] = [
+    { at: 32, rgb: [239, 48, 48] },   // Intense Red (deficient / major power loss)
+    { at: 52, rgb: [249, 115, 22] },  // Vivid Orange (moderate leak / needs work)
+    { at: 74, rgb: [238, 198, 18] },  // Bright Yellow (solid / mild leak)
+    { at: 92, rgb: [24, 214, 102] },  // Rich Emerald Green (optimal / elite)
+    { at: 115, rgb: [16, 236, 134] }, // Peak Neon Green
+  ];
+
+  if (s <= stops[0].at) return stops[0].rgb;
+  for (let i = 0; i < stops.length - 1; i++) {
+    const a = stops[i];
+    const b = stops[i + 1];
+    if (s <= b.at) {
+      const t = (s - a.at) / (b.at - a.at);
+      return [
+        Math.round(a.rgb[0] + (b.rgb[0] - a.rgb[0]) * t),
+        Math.round(a.rgb[1] + (b.rgb[1] - a.rgb[1]) * t),
+        Math.round(a.rgb[2] + (b.rgb[2] - a.rgb[2]) * t),
+      ];
+    }
+  }
+  return stops[stops.length - 1].rgb;
+}
+
+export function tierToApproxScore(tier: PowerTier): number {
+  if (tier === 'green') return 94;
+  if (tier === 'yellow') return 75;
+  if (tier === 'orange') return 54;
+  return 32;
+}
+
 export function midpoint(a: Vec3, b: Vec3): Vec3 {
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 };
 }

@@ -11,6 +11,7 @@ import {
   landmarksToHologramPose,
   POWER_TIER_COLORS,
   sampleKineticPathPoints,
+  tierToApproxScore,
   type HologramPose,
   type Vec3,
 } from './hologramUtils';
@@ -24,6 +25,7 @@ interface HologramSceneProps {
   handedness: Handedness;
   athleteWeightLbs?: number;
   jointTiers?: Record<JointZoneId, PowerTier>;
+  zoneScores?: Record<JointZoneId, number>;
   rearLoadPct?: number;
   frontLoadPct?: number;
   cameraPreset?: HologramCameraPreset;
@@ -74,45 +76,103 @@ const HOLO_FRAGMENT = `
   uniform vec3 uRimColor;
   uniform float uTime;
   uniform float uOpacity;
+  uniform float uUseThermal;
+  uniform vec3 uZonePos[5];
+  uniform float uZoneScore[5];
   varying vec3 vNormal;
   varying vec3 vViewPosition;
   varying vec3 vWorldPos;
   varying vec2 vUv;
+
+  vec3 scoreToThermalColor(float s) {
+    vec3 cRed = vec3(0.94, 0.19, 0.19);
+    vec3 cOrange = vec3(0.98, 0.45, 0.09);
+    vec3 cYellow = vec3(0.93, 0.78, 0.07);
+    vec3 cGreen = vec3(0.09, 0.84, 0.40);
+    if (s < 52.0) {
+      return mix(cRed, cOrange, clamp((s - 32.0) / 20.0, 0.0, 1.0));
+    } else if (s < 74.0) {
+      return mix(cOrange, cYellow, clamp((s - 52.0) / 22.0, 0.0, 1.0));
+    }
+    return mix(cYellow, cGreen, clamp((s - 74.0) / 18.0, 0.0, 1.0));
+  }
+
   void main() {
     vec3 normal = normalize(vNormal);
     vec3 viewDir = normalize(vViewPosition);
     float ndotv = abs(dot(normal, viewDir));
-    float fresnel = pow(1.0 - ndotv, 2.1);
+    float fresnel = pow(1.0 - ndotv, 2.2);
     float hotRim = pow(1.0 - ndotv, 4.4);
 
-    // Fine organic anatomical geodesic grid lines (latitude + longitude topology mesh)
-    float gridU = smoothstep(0.91, 0.99, abs(sin(vUv.x * 3.14159 * 14.0)));
-    float gridV = smoothstep(0.92, 0.99, abs(sin(vUv.y * 3.14159 * 18.0)));
-    float geoGrid = max(gridU, gridV) * 0.42;
+    // Sculpted 3D anatomical shading so body tone reads clearly
+    vec3 keyLight = normalize(vec3(0.45, 0.75, 0.65));
+    float diff = 0.42 + 0.58 * max(0.0, dot(normal, keyLight));
 
-    // Subtle upward holographic scanner pulse
-    float sweepWave = smoothstep(0.93, 1.0, sin(vWorldPos.y * 3.2 - uTime * 1.5));
-    vec3 col = mix(uCoreColor, uRimColor, fresnel);
-    col += uRimColor * (hotRim * 0.82 + geoGrid) + vec3(0.55, 0.98, 1.0) * sweepWave * 0.25;
+    // Fine organic anatomical geodesic contour lines
+    float gridU = smoothstep(0.93, 0.995, abs(sin(vUv.x * 3.14159 * 14.0)));
+    float gridV = smoothstep(0.93, 0.995, abs(sin(vUv.y * 3.14159 * 18.0)));
+    float geoGrid = max(gridU, gridV) * 0.24;
 
-    float alpha = clamp((0.12 + fresnel * 0.8 + geoGrid * 0.32 + sweepWave * 0.14) * uOpacity, 0.05, 0.98);
-    gl_FragColor = vec4(col, alpha);
+    if (uUseThermal > 0.5) {
+      // Smooth continuous Gaussian RBF gradient across the 5 kinetic zones (Green->Yellow->Orange->Red)
+      float wSum = 0.001;
+      float sSum = 80.0 * 0.001;
+      for (int i = 0; i < 5; i++) {
+        vec3 d = vWorldPos - uZonePos[i];
+        float w = exp(-dot(d, d) / (2.0 * 0.34 * 0.34));
+        wSum += w;
+        sSum += w * uZoneScore[i];
+      }
+      float localScore = sSum / wSum;
+      vec3 thermalCol = scoreToThermalColor(localScore);
+
+      // Keep head & extreme upper cranium in holographic cyan while body musculature displays thermal gradient
+      float bodyMask = smoothstep(1.56, 1.44, vWorldPos.y);
+      vec3 baseCol = mix(uCoreColor * 1.4, thermalCol, bodyMask * 0.86) * diff;
+      vec3 rimCol = mix(thermalCol, uRimColor, 0.58);
+      vec3 col = baseCol + rimCol * (fresnel * 0.72 + hotRim * 0.52) + uRimColor * geoGrid;
+
+      float alpha = clamp((0.76 + fresnel * 0.22) * uOpacity, 0.25, 0.96);
+      gl_FragColor = vec4(col, alpha);
+    } else {
+      float sweepWave = smoothstep(0.93, 1.0, sin(vWorldPos.y * 3.2 - uTime * 1.5));
+      vec3 col = mix(uCoreColor, uRimColor, fresnel) * diff;
+      col += uRimColor * (hotRim * 0.75 + geoGrid) + vec3(0.55, 0.98, 1.0) * sweepWave * 0.22;
+      float alpha = clamp((0.16 + fresnel * 0.74 + geoGrid * 0.28) * uOpacity, 0.06, 0.94);
+      gl_FragColor = vec4(col, alpha);
+    }
   }
 `;
 
-function createHoloSkinMaterial(coreHex: string, rimHex: string, opacity = 0.95): THREE.ShaderMaterial {
+function createHoloSkinMaterial(
+  coreHex: string,
+  rimHex: string,
+  opacity = 0.95,
+  useThermal = false
+): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uCoreColor: { value: new THREE.Color(coreHex) },
       uRimColor: { value: new THREE.Color(rimHex) },
       uTime: { value: 0 },
       uOpacity: { value: opacity },
+      uUseThermal: { value: useThermal ? 1.0 : 0.0 },
+      uZonePos: {
+        value: [
+          new THREE.Vector3(0, 0.9, 0),
+          new THREE.Vector3(0, 1.15, 0),
+          new THREE.Vector3(0, 0.5, 0),
+          new THREE.Vector3(0, 1.4, 0),
+          new THREE.Vector3(0, 1.2, 0),
+        ],
+      },
+      uZoneScore: { value: [85, 85, 85, 85, 85] },
     },
     vertexShader: HOLO_VERTEX,
     fragmentShader: HOLO_FRAGMENT,
     transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
+    depthWrite: useThermal,
+    blending: useThermal ? THREE.NormalBlending : THREE.AdditiveBlending,
     side: THREE.DoubleSide,
   });
 }
@@ -233,6 +293,7 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
   handedness,
   athleteWeightLbs = 175,
   jointTiers = DEFAULT_TIERS,
+  zoneScores,
   rearLoadPct = 55,
   frontLoadPct = 45,
   cameraPreset = 'threeQuarter',
@@ -294,6 +355,7 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
     proportions,
     ghostPose,
     jointTiers,
+    zoneScores,
     rearLoadPct,
     frontLoadPct,
     handedness,
@@ -304,6 +366,7 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
     proportions,
     ghostPose,
     jointTiers,
+    zoneScores,
     rearLoadPct,
     frontLoadPct,
     handedness,
@@ -342,7 +405,7 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
     let composer: EffectComposer | null = null;
     try {
       const renderPass = new RenderPass(scene, camera);
-      const bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.95, 0.62, 0.16);
+      const bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.46, 0.5, 0.42);
       composer = new EffectComposer(renderer);
       composer.addPass(renderPass);
       composer.addPass(bloomPass);
@@ -375,17 +438,17 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
     innerScanRing.position.y = 0.008;
     scene.add(outerScanRing, innerScanRing);
 
-    // Materials: Dual-pass sculpted Fresnel skin + fine holographic wireframe mesh overlay
-    const holoSkinMat = createHoloSkinMaterial('#042258', '#68f8ff', 0.98);
+    // Materials: Sculpted thermal-gradient holographic skin (integrated Green->Yellow->Orange->Red) + subtle scan mesh
+    const holoSkinMat = createHoloSkinMaterial('#083372', '#5ef6ff', 0.96, true);
     const holoWireMat = new THREE.MeshBasicMaterial({
       color: 0x38f6ff,
       wireframe: true,
       transparent: true,
-      opacity: 0.16,
+      opacity: 0.08,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const ghostMat = createHoloSkinMaterial('#784c0a', '#fde68a', 0.34);
+    const ghostMat = createHoloSkinMaterial('#784c0a', '#fde68a', 0.34, false);
 
     // Helper: creates a dual-layered sculpted holographic part (glowing skin + subtle scan mesh)
     const makeHoloPart = (geometry: THREE.BufferGeometry): THREE.Group => {
@@ -500,35 +563,8 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
     const energyParticles = new THREE.Points(particleGeo, particleMat);
     studentGroup.add(energyParticles);
 
-    // Multi-layered Joint Power-Loss Cores (Green / Yellow / Orange / Red)
+    // 5 kinetic zone IDs fed directly into the 3D body thermal gradient shader (no awkward floating spheres!)
     const zones: JointZoneId[] = ['rearHip', 'pelvisCore', 'frontKnee', 'shoulders', 'handsArm'];
-    const haloCoreGeo = new THREE.SphereGeometry(0.048, 16, 16);
-    const haloAuraGeo = new THREE.SphereGeometry(0.105, 18, 18);
-    const haloGroups: Record<JointZoneId, { core: THREE.Mesh; aura: THREE.Mesh }> = {} as Record<
-      JointZoneId,
-      { core: THREE.Mesh; aura: THREE.Mesh }
-    >;
-
-    for (const z of zones) {
-      const coreMat = new THREE.MeshBasicMaterial({
-        color: 0x22c55e,
-        transparent: true,
-        opacity: 0.92,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const auraMat = new THREE.MeshBasicMaterial({
-        color: 0x22c55e,
-        transparent: true,
-        opacity: 0.34,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const core = new THREE.Mesh(haloCoreGeo, coreMat);
-      const aura = new THREE.Mesh(haloAuraGeo, auraMat);
-      studentGroup.add(core, aura);
-      haloGroups[z] = { core, aura };
-    }
 
     // Dynamic Ground Weight-Load Force Rings under rear & lead cleats
     const rearRingMat = new THREE.MeshBasicMaterial({
@@ -588,6 +624,7 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
         proportions: prop,
         ghostPose: gp,
         jointTiers: tiers,
+        zoneScores: scores,
         rearLoadPct: rPct,
         frontLoadPct: fPct,
         handedness: hand,
@@ -706,20 +743,17 @@ export const HologramScene: React.FC<HologramSceneProps> = ({
       branchChainMat.color.set(chainHex);
       particleMat.color.set(worstTier === 'green' ? '#67f3ff' : chainHex);
 
-      // Update multi-layer joint power-loss cores
-      const pulse = 0.88 + 0.22 * Math.sin(elapsed * 5.2);
-      for (const z of zones) {
+      // Feed the 5 live kinetic zone 3D anchors & scores directly into the body shader
+      // so Green -> Yellow -> Orange -> Red integrates seamlessly right across the athlete's 3D body
+      const zonePosArr = holoSkinMat.uniforms.uZonePos.value as THREE.Vector3[];
+      const zoneScoreArr = holoSkinMat.uniforms.uZoneScore.value as number[];
+      zones.forEach((z, idx) => {
         const anchor = getZoneAnchorPosition(p, z, hand);
-        const { core, aura } = haloGroups[z];
-        core.position.set(anchor.x, anchor.y, anchor.z);
-        aura.position.set(anchor.x, anchor.y, anchor.z);
-        const tier = tiers[z];
-        const scaleMult = tier === 'red' ? 1.48 : tier === 'orange' ? 1.28 : tier === 'yellow' ? 1.06 : 0.85;
-        core.scale.setScalar(scaleMult * (0.95 + 0.1 * Math.sin(elapsed * 7)));
-        aura.scale.setScalar(scaleMult * pulse);
-        (core.material as THREE.MeshBasicMaterial).color.set(POWER_TIER_COLORS[tier].hex);
-        (aura.material as THREE.MeshBasicMaterial).color.set(POWER_TIER_COLORS[tier].hex);
-      }
+        zonePosArr[idx].set(anchor.x, anchor.y, anchor.z);
+        const tierScore = tierToApproxScore(tiers[z]);
+        zoneScoreArr[idx] =
+          scores && Number.isFinite(scores[z]) ? scores[z] * 0.72 + tierScore * 0.28 : tierScore;
+      });
 
       // Ground weight-load rings
       const isR = hand === 'R';

@@ -10,7 +10,7 @@ import type {
 } from '../../types/domain';
 import { getSideIndices } from '../../biomechanics/scoring';
 import { findNearestSilhouetteMask } from '../../biomechanics/segmentationMaskStore';
-import { POWER_TIER_COLORS } from './hologramUtils';
+import { POWER_TIER_COLORS, scoreToGradientRgb, tierToApproxScore } from './hologramUtils';
 
 interface VideoDigitalizedStageProps {
   clipId: string;
@@ -369,36 +369,94 @@ export const VideoDigitalizedStage: React.FC<VideoDigitalizedStageProps> = ({
                 return mData[cy * sw + cx];
               };
 
+              // Precompute 5 anatomical zone anchors & continuous power scores in sample-canvas coords
+              // so Green -> Yellow -> Orange -> Red integrates seamlessly INSIDE the real athlete's body
+              const zIdx = getSideIndices(curHand);
+              const scoreByZone: Record<JointZoneId, number> = {
+                rearHip: 85,
+                pelvisCore: 85,
+                frontKnee: 85,
+                shoulders: 85,
+                handsArm: 85,
+              };
+              for (const diag of curReport.jointDiagnostics) {
+                scoreByZone[diag.zone] = diag.score;
+              }
+              if (curJointTiers) {
+                (['rearHip', 'pelvisCore', 'frontKnee', 'shoulders', 'handsArm'] as JointZoneId[]).forEach((z) => {
+                  const tierTarget = tierToApproxScore(curJointTiers[z]);
+                  scoreByZone[z] = scoreByZone[z] * 0.65 + tierTarget * 0.35;
+                });
+              }
+
+              const sPt = (i: number) => ({ x: (lms[i]?.x ?? 0.5) * sw, y: (lms[i]?.y ?? 0.5) * sh });
+              const sPelvis = {
+                x: (sPt(23).x + sPt(24).x) / 2,
+                y: (sPt(23).y + sPt(24).y) / 2,
+              };
+              const sShMid = {
+                x: (sPt(11).x + sPt(12).x) / 2,
+                y: (sPt(11).y + sPt(12).y) / 2,
+              };
+              const sBodyH = Math.max(36, Math.max(sPt(27).y, sPt(28).y) - sPt(0).y);
+              const invTwoSigmaSq = 1 / (2 * Math.pow(sBodyH * 0.21, 2));
+
+              const fieldNodes = [
+                { x: sPt(zIdx.rearHip).x, y: sPt(zIdx.rearHip).y, score: scoreByZone.rearHip },
+                { x: sPt(zIdx.rearKnee).x, y: sPt(zIdx.rearKnee).y, score: scoreByZone.rearHip },
+                { x: sPelvis.x, y: (sPelvis.y + sShMid.y) / 2, score: scoreByZone.pelvisCore },
+                { x: sPt(zIdx.leadKnee).x, y: sPt(zIdx.leadKnee).y, score: scoreByZone.frontKnee },
+                { x: sPt(zIdx.leadAnkle).x, y: sPt(zIdx.leadAnkle).y, score: scoreByZone.frontKnee },
+                { x: sShMid.x, y: sShMid.y, score: scoreByZone.shoulders },
+                { x: sPt(zIdx.rearWrist).x, y: sPt(zIdx.rearWrist).y, score: scoreByZone.handsArm },
+                { x: sPt(zIdx.rearElbow).x, y: sPt(zIdx.rearElbow).y, score: scoreByZone.handsArm },
+              ];
+
               for (let y = 1; y < sh - 1; y++) {
-                const scanlineMod = y % 3 === 0 ? 1.16 : 0.9;
+                const scanlineMod = y % 3 === 0 ? 1.12 : 0.92;
                 const rowOff = y * sw;
                 for (let x = 1; x < sw - 1; x++) {
                   const m = readMask(x, y);
                   if (m < 42) continue;
 
-                  // Silhouette Fresnel rim strength (crisp bright cyan edge around real athlete body)
+                  // Silhouette Fresnel rim strength (crisp electric-cyan outline around the athlete)
                   const mGx = Math.abs(readMask(x + 2, y) - readMask(x - 2, y));
                   const mGy = Math.abs(readMask(x, y + 2) - readMask(x, y - 2));
                   const rim = Math.min(1, (mGx + mGy) / 145);
 
-                  // Real-video internal Sobel edge strength (reveals real jersey, arms, helmet, muscle contours)
+                  // Real-video internal Sobel edge strength (preserves muscle, jersey, helmet & arm contours)
                   const idxP = rowOff + x;
                   const gx = Math.abs(lumaBuf[idxP + 1] - lumaBuf[idxP - 1]);
                   const gy = Math.abs(lumaBuf[idxP + sw] - lumaBuf[idxP - sw]);
-                  const internalEdge = Math.min(1, (gx + gy) / 64);
+                  const internalEdge = Math.min(1, (gx + gy) / 62);
+
+                  // Smooth Gaussian-weighted continuous power score at this exact body pixel
+                  let wSum = 0.0001;
+                  let scoreSum = curReport.overallScore * 0.0001;
+                  for (let k = 0; k < fieldNodes.length; k++) {
+                    const dx = x - fieldNodes[k].x;
+                    const dy = y - fieldNodes[k].y;
+                    const wt = Math.exp(-(dx * dx + dy * dy) * invTwoSigmaSq);
+                    wSum += wt;
+                    scoreSum += wt * fieldNodes[k].score;
+                  }
+                  const localScore = scoreSum / wSum;
+                  const [gr, gg, gb] = scoreToGradientRgb(localScore);
 
                   const lum = lumaBuf[idxP] / 255;
-                  const coreMask = Math.min(1, (m - 42) / 145);
+                  const shade = (0.36 + lum * 0.72 + internalEdge * 0.55) * scanlineMod;
+                  const coreMask = Math.min(1, (m - 42) / 135);
 
-                  // Volumetric cobalt-to-electric-cyan hologram shading + bright white-cyan Fresnel rim
-                  const edgeBoost = Math.min(1, rim * 1.25 + internalEdge * 0.68);
-                  const r = Math.min(255, Math.round((8 + lum * 28 + edgeBoost * 180) * scanlineMod));
-                  const g = Math.min(255, Math.round((62 + lum * 135 + edgeBoost * 160) * scanlineMod));
-                  const b = Math.min(255, Math.round((145 + lum * 110 + edgeBoost * 90) * scanlineMod));
-                  const a = Math.min(
-                    255,
-                    Math.round(coreMask * 172 + rim * 130 + internalEdge * 60)
-                  );
+                  // Integrate Green->Yellow->Orange->Red into real body shading + electric cyan outer rim
+                  const rimMix = Math.min(0.82, rim * 0.95);
+                  const baseR = gr * shade;
+                  const baseG = gg * shade;
+                  const baseB = gb * shade;
+
+                  const r = Math.min(255, Math.round(baseR * (1 - rimMix) + 64 * rimMix + internalEdge * 42));
+                  const g = Math.min(255, Math.round(baseG * (1 - rimMix) + 246 * rimMix + internalEdge * 42));
+                  const b = Math.min(255, Math.round(baseB * (1 - rimMix) + 255 * rimMix + internalEdge * 48));
+                  const a = Math.min(255, Math.round(coreMask * 215 + rim * 115 + internalEdge * 45));
 
                   const o = idxP * 4;
                   dst[o] = r;
@@ -616,7 +674,7 @@ export const VideoDigitalizedStage: React.FC<VideoDigitalizedStageProps> = ({
       }
       ctx.restore();
 
-      // 7. Color-Coded Joint Power-Loss Target Cores (Green / Yellow / Orange / Red) + HUD Tags
+      // 7. Sleek Micro-Pin Joint Telemetry Callouts (NO awkward circles — color gradient lives inside the body!)
       const zoneAnchors: { zone: JointZoneId; pt: { x: number; y: number }; shortLabel: string }[] = [
         { zone: 'rearHip', pt: rearHip, shortLabel: 'REAR HIP' },
         { zone: 'pelvisCore', pt: spineMid, shortLabel: 'CORE COIL' },
@@ -625,45 +683,31 @@ export const VideoDigitalizedStage: React.FC<VideoDigitalizedStageProps> = ({
         { zone: 'handsArm', pt: rearWrist, shortLabel: 'HANDS' },
       ];
 
-      const pulseR = 1 + 0.14 * Math.sin(tAnim * 4.2);
       for (const z of zoneAnchors) {
         const tier: PowerTier = curJointTiers?.[z.zone] ?? 'green';
         const color = POWER_TIER_COLORS[tier].hex;
-        const baseR = (tier === 'red' ? 14 : tier === 'orange' ? 12 : 9.5) * scaleF;
 
         ctx.save();
-        const aura = ctx.createRadialGradient(z.pt.x, z.pt.y, 1, z.pt.x, z.pt.y, baseR * 2.4 * pulseR);
-        aura.addColorStop(0, color);
-        aura.addColorStop(0.45, `${color}77`);
-        aura.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.fillStyle = aura;
-        ctx.beginPath();
-        ctx.arc(z.pt.x, z.pt.y, baseR * 2.4 * pulseR, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Crisp concentric targeting ring
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.arc(z.pt.x, z.pt.y, baseR * pulseR, 0, Math.PI * 2);
-        ctx.stroke();
-
+        // Tiny precision crosshair pin instead of a clunky circle
         ctx.fillStyle = '#ffffff';
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 8;
         ctx.beginPath();
-        ctx.arc(z.pt.x, z.pt.y, 2.8 * scaleF, 0, Math.PI * 2);
+        ctx.arc(z.pt.x, z.pt.y, 2.4 * scaleF, 0, Math.PI * 2);
         ctx.fill();
 
-        if (tier === 'orange' || tier === 'red') {
+        if (tier === 'orange' || tier === 'red' || tier === 'yellow') {
           ctx.globalCompositeOperation = 'source-over';
-          const tagW = 88;
+          const diag = curReport.jointDiagnostics.find((d) => d.zone === z.zone);
+          const tagText = `${z.shortLabel} ${diag ? `${diag.score}%` : ''}`.trim();
+          const tagW = Math.max(88, tagText.length * 6.4 + 12);
           const tagH = 19;
-          const tx = Math.min(w - tagW - 8, z.pt.x + 16);
-          const ty = Math.max(8, z.pt.y - 24);
-          // Leader line
+          const tx = Math.min(w - tagW - 8, z.pt.x + 18);
+          const ty = Math.max(8, z.pt.y - 22);
           ctx.strokeStyle = color;
           ctx.lineWidth = 1.1;
           ctx.beginPath();
-          ctx.moveTo(z.pt.x + baseR * 0.7, z.pt.y - baseR * 0.5);
+          ctx.moveTo(z.pt.x + 4, z.pt.y - 2);
           ctx.lineTo(tx, ty + tagH / 2);
           ctx.stroke();
 
@@ -673,7 +717,7 @@ export const VideoDigitalizedStage: React.FC<VideoDigitalizedStageProps> = ({
           ctx.fillStyle = color;
           ctx.font = 'bold 9.5px monospace';
           ctx.textAlign = 'left';
-          ctx.fillText(z.shortLabel, tx + 6, ty + 13);
+          ctx.fillText(tagText, tx + 6, ty + 13);
         }
         ctx.restore();
       }
