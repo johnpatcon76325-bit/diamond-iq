@@ -635,6 +635,7 @@ export default function App() {
                 key={activeStudent.id}
                 plan={nutritionPlan}
                 isCoach={isCoach}
+                studentWeightLbs={activeStudent.weightLbs}
                 onSavePlan={handleSaveNutrition}
               />
             )}
