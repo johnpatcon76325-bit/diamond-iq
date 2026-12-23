@@ -8,6 +8,10 @@ let cachedLandmarker: PoseLandmarker | null = null;
 let globalLastTimestampMs = 0;
 
 const CLOUD_GPU_STORAGE_KEY = 'diamondiq_cloud_gpu_url';
+const CLOUD_GPU_DISABLED_SENTINEL = '__disabled__';
+
+export const DEFAULT_CLOUD_GPU_URL =
+  'https://johnpatcon76325--diamond-iq-gpu-biomechanicsgpuanalyzer-web-app.us-east.modal.run';
 
 const WASM_ROOT =
   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22-rc.20250304/wasm';
@@ -19,19 +23,21 @@ const FULL_MODEL_URL =
 export function getCloudGpuEndpoint(): string {
   try {
     const saved = localStorage.getItem(CLOUD_GPU_STORAGE_KEY)?.trim();
+    if (saved === CLOUD_GPU_DISABLED_SENTINEL) return '';
     if (saved) return saved.replace(/\/+$/, '');
   } catch {
     // ignore
   }
   const envUrl = (import.meta.env.VITE_CLOUD_POSE_API_URL as string | undefined)?.trim();
-  return envUrl ? envUrl.replace(/\/+$/, '') : '';
+  if (envUrl) return envUrl.replace(/\/+$/, '');
+  return DEFAULT_CLOUD_GPU_URL;
 }
 
 export function setCloudGpuEndpoint(url: string): void {
   try {
     const clean = url.trim().replace(/\/+$/, '');
     if (clean) localStorage.setItem(CLOUD_GPU_STORAGE_KEY, clean);
-    else localStorage.removeItem(CLOUD_GPU_STORAGE_KEY);
+    else localStorage.setItem(CLOUD_GPU_STORAGE_KEY, CLOUD_GPU_DISABLED_SENTINEL);
   } catch {
     // ignore
   }
@@ -97,7 +103,12 @@ async function tryCloudGpuExtraction(
 
     onProgress?.(35);
     const form = new FormData();
-    form.append('video', blob, 'clip.mp4');
+    const ext = blob.type.includes('webm')
+      ? 'webm'
+      : blob.type.includes('quicktime')
+        ? 'mov'
+        : 'mp4';
+    form.append('video', blob, `clip.${ext}`);
     form.append('trim_start', String(Math.max(0, trimStartSec)));
     form.append('trim_end', String(Math.max(trimStartSec + 0.2, trimEndSec)));
     if (anchorXY) {

@@ -13,21 +13,22 @@ Deploy in 2 commands:
     modal deploy modal_backend/analyze_video.py
 """
 
-from __future__ import annotations
-
 import base64
 import math
 import os
 import tempfile
+import traceback
 from typing import Any
 
 import modal
 
 app = modal.App("diamond-iq-gpu")
+model_cache = modal.Volume.from_name("diamond-iq-model-cache", create_if_missing=True)
 
 image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("ffmpeg", "libgl1", "libglib2.0-0")
+    .env({"HF_HOME": "/cache/hf", "YOLO_CONFIG_DIR": "/cache/yolo"})
     .pip_install(
         "fastapi[standard]>=0.115.0",
         "python-multipart>=0.0.9",
@@ -39,6 +40,7 @@ image = (
         "numpy>=1.26.0",
         "scipy>=1.13.0",
         "pillow>=10.4.0",
+        "accelerate>=0.34.0",
     )
 )
 
@@ -156,9 +158,10 @@ def _smooth_sequence(frames: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 @app.cls(
-    gpu="L4",
+    gpu=["T4", "A10G", "L4"],
     image=image,
-    scaledown_window=90,
+    volumes={"/cache": model_cache},
+    scaledown_window=30,
     timeout=180,
 )
 class BiomechanicsGPUAnalyzer:
@@ -168,14 +171,17 @@ class BiomechanicsGPUAnalyzer:
         from transformers import AutoProcessor, VitPoseForPoseEstimation
         from ultralytics import YOLO
 
+        os.makedirs("/cache/hf", exist_ok=True)
+        os.makedirs("/cache/yolo", exist_ok=True)
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         # YOLO11x-seg detects all people & generates pixel-exact silhouette masks
-        self.detector = YOLO("yolo11x-seg.pt")
+        self.detector = YOLO("/cache/yolo/yolo11x-seg.pt")
         # ViTPose-Large Vision Transformer for high-speed sports joint accuracy
         model_id = "usyd-community/vitpose-plus-large"
         self.processor = AutoProcessor.from_pretrained(model_id)
         self.pose_model = VitPoseForPoseEstimation.from_pretrained(model_id).to(self.device)
         self.pose_model.eval()
+        model_cache.commit()
 
     def _pick_target_person(
         self,
@@ -205,6 +211,7 @@ class BiomechanicsGPUAnalyzer:
     def _run_analysis(
         self,
         raw_bytes: bytes,
+        filename: str = "clip.mp4",
         trim_start: float = 0.0,
         trim_end: float = 10.0,
         anchor_x: float | None = None,
@@ -215,7 +222,9 @@ class BiomechanicsGPUAnalyzer:
         import torch
         from PIL import Image
 
-        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
+        _, ext = os.path.splitext(filename or "clip.mp4")
+        safe_ext = ext if ext.lower() in (".mp4", ".webm", ".mov", ".m4v", ".avi") else ".mp4"
+        with tempfile.NamedTemporaryFile(suffix=safe_ext, delete=False) as tmp:
             tmp.write(raw_bytes)
             tmp_path = tmp.name
 
@@ -270,7 +279,7 @@ class BiomechanicsGPUAnalyzer:
                 prev_center = (((x1 + x2) / 2.0) / max(1, vid_w), ((y1 + y2) / 2.0) / max(1, vid_h))
 
                 # Convert YOLO xyxy -> COCO xywh for ViTPose
-                box_coco = [[[x1, y1, max(4.0, x2 - x1), max(4.0, y2 - y1)]]]
+                box_coco = [[[float(x1), float(y1), float(max(4.0, x2 - x1)), float(max(4.0, y2 - y1))]]]
                 pil_img = Image.fromarray(cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB))
 
                 inputs = self.processor(pil_img, boxes=box_coco, return_tensors="pt").to(self.device)
@@ -278,8 +287,10 @@ class BiomechanicsGPUAnalyzer:
                     outputs = self.pose_model(**inputs, dataset_index=torch.tensor([0], device=self.device))
                 results = self.processor.post_process_pose_estimation(outputs, boxes=box_coco)
                 person_pose = results[0][0]
-                kpts_xy = person_pose["keypoints"].cpu().numpy()
-                kpts_sc = person_pose["scores"].cpu().numpy()
+                raw_kpts = person_pose["keypoints"]
+                raw_sc = person_pose["scores"]
+                kpts_xy = raw_kpts.detach().cpu().numpy() if hasattr(raw_kpts, "cpu") else np.asarray(raw_kpts)
+                kpts_sc = raw_sc.detach().cpu().numpy() if hasattr(raw_sc, "cpu") else np.asarray(raw_sc)
                 kpts = [(float(kpts_xy[k][0]), float(kpts_xy[k][1]), float(kpts_sc[k])) for k in range(len(kpts_xy))]
 
                 lms2d, lms3d = _coco17_to_mp33(kpts, vid_w, vid_h)
@@ -324,8 +335,9 @@ class BiomechanicsGPUAnalyzer:
 
     @modal.asgi_app()
     def web_app(self):
-        from fastapi import FastAPI, File, Form, UploadFile
+        from fastapi import FastAPI, Request
         from fastapi.middleware.cors import CORSMiddleware
+        from fastapi.responses import JSONResponse
 
         api = FastAPI(title="DiamondIQ Cloud GPU Biomechanics")
         api.add_middleware(
@@ -340,14 +352,32 @@ class BiomechanicsGPUAnalyzer:
             return {"status": "ok", "engine": "modal-vitpose-large-yolo11x-seg"}
 
         @api.post("/analyze")
-        async def analyze(
-            video: UploadFile = File(...),
-            trim_start: float = Form(0.0),
-            trim_end: float = Form(10.0),
-            anchor_x: float | None = Form(None),
-            anchor_y: float | None = Form(None),
-        ):
-            raw_bytes = await video.read()
-            return self._run_analysis(raw_bytes, trim_start, trim_end, anchor_x, anchor_y)
+        async def analyze(request: Request):
+            try:
+                form = await request.form()
+                upload = form.get("video")
+                if upload is None or not hasattr(upload, "read"):
+                    return JSONResponse(status_code=400, content={"error": "Missing video upload"})
+                raw_bytes = await upload.read()
+                filename = getattr(upload, "filename", None) or "clip.mp4"
+                trim_start = float(form.get("trim_start", 0.0) or 0.0)
+                trim_end = float(form.get("trim_end", 10.0) or 10.0)
+                ax_raw = form.get("anchor_x")
+                ay_raw = form.get("anchor_y")
+                anchor_x = float(ax_raw) if ax_raw not in (None, "") else None
+                anchor_y = float(ay_raw) if ay_raw not in (None, "") else None
+                return self._run_analysis(
+                    raw_bytes,
+                    filename,
+                    trim_start,
+                    trim_end,
+                    anchor_x,
+                    anchor_y,
+                )
+            except Exception as exc:
+                return JSONResponse(
+                    status_code=500,
+                    content={"error": str(exc), "traceback": traceback.format_exc()},
+                )
 
         return api
