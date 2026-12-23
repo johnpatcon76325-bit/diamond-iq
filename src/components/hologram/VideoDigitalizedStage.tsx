@@ -146,7 +146,11 @@ export const VideoDigitalizedStage: React.FC<VideoDigitalizedStageProps> = ({
   const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const holoCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fallbackMaskCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const lastProcessedRef = useRef<{ timeKey: number; ready: boolean }>({ timeKey: -1, ready: false });
+  const lastProcessedRef = useRef<{ timeKey: number; ready: boolean; dirty: boolean }>({
+    timeKey: -1,
+    ready: false,
+    dirty: true,
+  });
   const liveRef = useRef({
     clipId,
     currentTimeSec,
@@ -168,9 +172,22 @@ export const VideoDigitalizedStage: React.FC<VideoDigitalizedStageProps> = ({
     backdropBlend,
   };
 
-  // Reset processed cache when clip changes
+  // Reset processed cache and mark dirty on clip/video change or video frame decode events
   useEffect(() => {
-    lastProcessedRef.current = { timeKey: -1, ready: false };
+    lastProcessedRef.current = { timeKey: -1, ready: false, dirty: true };
+    const vid = videoRef.current;
+    if (!vid) return;
+    const markDirty = () => {
+      lastProcessedRef.current.dirty = true;
+    };
+    vid.addEventListener('loadeddata', markDirty);
+    vid.addEventListener('seeked', markDirty);
+    vid.addEventListener('canplay', markDirty);
+    return () => {
+      vid.removeEventListener('loadeddata', markDirty);
+      vid.removeEventListener('seeked', markDirty);
+      vid.removeEventListener('canplay', markDirty);
+    };
   }, [clipId, videoUrl]);
 
   // Keep hidden real <video> synced cleanly to exact playhead/scrub timestamp
@@ -179,6 +196,7 @@ export const VideoDigitalizedStage: React.FC<VideoDigitalizedStageProps> = ({
     if (!vid) return;
     if (Math.abs(vid.currentTime - currentTimeSec) > 0.02) {
       vid.currentTime = currentTimeSec;
+      lastProcessedRef.current.dirty = true;
     }
   }, [currentTimeSec, videoUrl]);
 
@@ -306,8 +324,12 @@ export const VideoDigitalizedStage: React.FC<VideoDigitalizedStageProps> = ({
         }
 
         const timeKey = Math.round((vid.currentTime || curTime) * 30);
+        // Never lock in a half-seeked frame while browser is still decoding the seek target
         const shouldReprocess =
-          !lastProcessedRef.current.ready || lastProcessedRef.current.timeKey !== timeKey;
+          !vid.seeking &&
+          (lastProcessedRef.current.dirty ||
+            !lastProcessedRef.current.ready ||
+            lastProcessedRef.current.timeKey !== timeKey);
 
         if (shouldReprocess) {
           const sctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
@@ -348,34 +370,34 @@ export const VideoDigitalizedStage: React.FC<VideoDigitalizedStageProps> = ({
               };
 
               for (let y = 1; y < sh - 1; y++) {
-                const scanlineMod = y % 3 === 0 ? 1.14 : 0.92;
+                const scanlineMod = y % 3 === 0 ? 1.16 : 0.9;
                 const rowOff = y * sw;
                 for (let x = 1; x < sw - 1; x++) {
                   const m = readMask(x, y);
-                  if (m < 44) continue;
+                  if (m < 42) continue;
 
-                  // Silhouette Fresnel rim strength (mask boundary gradient)
+                  // Silhouette Fresnel rim strength (crisp bright cyan edge around real athlete body)
                   const mGx = Math.abs(readMask(x + 2, y) - readMask(x - 2, y));
                   const mGy = Math.abs(readMask(x, y + 2) - readMask(x, y - 2));
-                  const rim = Math.min(1, (mGx + mGy) / 210);
+                  const rim = Math.min(1, (mGx + mGy) / 145);
 
-                  // Real-video internal Sobel edge strength (reveals real jersey, arms, helmet, muscle definition!)
+                  // Real-video internal Sobel edge strength (reveals real jersey, arms, helmet, muscle contours)
                   const idxP = rowOff + x;
                   const gx = Math.abs(lumaBuf[idxP + 1] - lumaBuf[idxP - 1]);
                   const gy = Math.abs(lumaBuf[idxP + sw] - lumaBuf[idxP - sw]);
-                  const internalEdge = Math.min(1, (gx + gy) / 72);
+                  const internalEdge = Math.min(1, (gx + gy) / 64);
 
                   const lum = lumaBuf[idxP] / 255;
-                  const coreMask = Math.min(1, (m - 44) / 150);
+                  const coreMask = Math.min(1, (m - 42) / 145);
 
                   // Volumetric cobalt-to-electric-cyan hologram shading + bright white-cyan Fresnel rim
-                  const edgeBoost = Math.min(1, rim * 1.15 + internalEdge * 0.62);
-                  const r = Math.min(255, Math.round((8 + lum * 28 + edgeBoost * 165) * scanlineMod));
-                  const g = Math.min(255, Math.round((56 + lum * 130 + edgeBoost * 150) * scanlineMod));
-                  const b = Math.min(255, Math.round((135 + lum * 115 + edgeBoost * 90) * scanlineMod));
+                  const edgeBoost = Math.min(1, rim * 1.25 + internalEdge * 0.68);
+                  const r = Math.min(255, Math.round((8 + lum * 28 + edgeBoost * 180) * scanlineMod));
+                  const g = Math.min(255, Math.round((62 + lum * 135 + edgeBoost * 160) * scanlineMod));
+                  const b = Math.min(255, Math.round((145 + lum * 110 + edgeBoost * 90) * scanlineMod));
                   const a = Math.min(
                     255,
-                    Math.round((coreMask * 165 + rim * 120 + internalEdge * 55))
+                    Math.round(coreMask * 172 + rim * 130 + internalEdge * 60)
                   );
 
                   const o = idxP * 4;
@@ -387,7 +409,7 @@ export const VideoDigitalizedStage: React.FC<VideoDigitalizedStageProps> = ({
               }
 
               hctx.putImageData(dstImg, 0, 0);
-              lastProcessedRef.current = { timeKey, ready: true };
+              lastProcessedRef.current = { timeKey, ready: true, dirty: false };
             } catch {
               // Tainted cross-origin video fallback handled gracefully below
             }

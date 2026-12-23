@@ -212,6 +212,21 @@ export async function extractPoseFromVideo(
   const prevTime = videoEl.currentTime;
   videoEl.pause();
 
+  // Ensure initial video frame is decoded before reading dimensions or seeking
+  if (videoEl.readyState < 2) {
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(t);
+        videoEl.removeEventListener('loadeddata', done);
+        videoEl.removeEventListener('canplay', done);
+        resolve();
+      };
+      const t = setTimeout(done, 3000);
+      videoEl.addEventListener('loadeddata', done, { once: true });
+      videoEl.addEventListener('canplay', done, { once: true });
+    });
+  }
+
   const srcW = videoEl.videoWidth || 960;
   const srcH = videoEl.videoHeight || 540;
   const videoAspect = srcW / Math.max(1, srcH);
