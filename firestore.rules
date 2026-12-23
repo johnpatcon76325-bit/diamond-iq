@@ -111,10 +111,11 @@ rules_version = '2';
 //   - reviewedByCoach: bool (required; student must set false on create and cannot modify)
 //
 // Collection: coaches/{coachId}/students/{studentId}/plans/{planId}
-// Document ID: 'workout' | 'nutrition' | 'progress'
+// Document ID: 'workout' | 'nutrition' | 'progress' | 'bodycomp'
 //   - workout:   { studentId, title, updatedAt, days[] }
 //   - nutrition: { studentId, updatedAt, targets{}, coachNotes?, meals[], dailyCheckoffs{} }
 //   - progress:  { studentId, baseline{}, metricHistory[], currentGoal{}, completedGoals[], updatedAt }
+//   - bodycomp:  { studentId, height, weightLbs, bodyFatPct?, maxLifts{}, coachNotes?, updatedAt }
 //
 // Collection: coaches/{coachId}/students/{studentId}/updates/{updateId}
 // Document ID: updateId
@@ -728,10 +729,64 @@ service cloud.firestore {
         && isValidTimestampOrIso(data.updatedAt);
     }
 
+    function isValidMaxLifts(m) {
+      let keys = [
+        'backSquatLbs',
+        'trapBarDeadliftLbs',
+        'benchPressLbs',
+        'bentOverRowLbs',
+        'overheadPressLbs',
+        'rotationalPowerLbs',
+        'gripLbs',
+        'calfRaiseLbs'
+      ];
+      return m is map
+        && m.keys().hasOnly(keys)
+        && m.keys().hasAll(keys)
+        && m.backSquatLbs is number && m.backSquatLbs >= 0 && m.backSquatLbs <= 2000
+        && m.trapBarDeadliftLbs is number && m.trapBarDeadliftLbs >= 0 && m.trapBarDeadliftLbs <= 2000
+        && m.benchPressLbs is number && m.benchPressLbs >= 0 && m.benchPressLbs <= 2000
+        && m.bentOverRowLbs is number && m.bentOverRowLbs >= 0 && m.bentOverRowLbs <= 2000
+        && m.overheadPressLbs is number && m.overheadPressLbs >= 0 && m.overheadPressLbs <= 2000
+        && m.rotationalPowerLbs is number && m.rotationalPowerLbs >= 0 && m.rotationalPowerLbs <= 2000
+        && m.gripLbs is number && m.gripLbs >= 0 && m.gripLbs <= 2000
+        && m.calfRaiseLbs is number && m.calfRaiseLbs >= 0 && m.calfRaiseLbs <= 2000;
+    }
+
+    function isValidBodyCompPlan(data, studentId) {
+      let allowed = [
+        'studentId',
+        'height',
+        'weightLbs',
+        'bodyFatPct',
+        'maxLifts',
+        'coachNotes',
+        'updatedAt'
+      ];
+      let required = [
+        'studentId',
+        'height',
+        'weightLbs',
+        'maxLifts',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, allowed)
+        && hasRequiredFields(data, required)
+        && data.studentId == studentId
+        && isStringInRange(data.studentId, 1, 128)
+        && isStringInRange(data.height, 0, 20)
+        && data.weightLbs is number && data.weightLbs >= 50 && data.weightLbs <= 400
+        && (!('bodyFatPct' in data) || data.bodyFatPct == null || (data.bodyFatPct is number && data.bodyFatPct >= 3 && data.bodyFatPct <= 50))
+        && isValidMaxLifts(data.maxLifts)
+        && isOptionalStringInRange(data, 'coachNotes', 0, 1000)
+        && isStringInRange(data.updatedAt, 1, 64);
+    }
+
     function isValidPlan(data, studentId, planId) {
       return (planId == 'workout' && isValidWorkoutPlan(data, studentId))
         || (planId == 'nutrition' && isValidNutritionPlan(data, studentId))
-        || (planId == 'progress' && isValidProgressPlan(data, studentId));
+        || (planId == 'progress' && isValidProgressPlan(data, studentId))
+        || (planId == 'bodycomp' && isValidBodyCompPlan(data, studentId));
     }
 
     function isValidCoachUpdate(data, studentId, updateId) {
@@ -909,7 +964,8 @@ service cloud.firestore {
 
         // -----------------------------------------------------------
         // Student Plans: coaches/{coachId}/students/{studentId}/plans/{planId}
-        //   planId in ['workout', 'nutrition', 'progress']
+        //   planId in ['workout', 'nutrition', 'progress', 'bodycomp']
+        //   (bodycomp is coach-only write; students are read-only)
         // -----------------------------------------------------------
         match /plans/{planId} {
           allow read: if isOwningCoach(coachId) || isStudent(coachId, studentId);

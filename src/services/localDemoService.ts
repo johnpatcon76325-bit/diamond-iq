@@ -1,5 +1,6 @@
 import type {
   AuthSession,
+  BodyCompPlan,
   CoachProfile,
   CoachUpdate,
   DailyQuote,
@@ -690,6 +691,43 @@ export class LocalDemoService implements DataService {
     this.assertStudentAccess(state, session, plan.studentId);
     const saved = { ...plan, updatedAt: new Date().toISOString() };
     state.progressByStudent[plan.studentId] = saved;
+    this.saveState(state);
+    this.notifyStudent(plan.studentId);
+    return saved;
+  }
+
+  async getBodyCompPlan(studentId: string): Promise<BodyCompPlan> {
+    const state = this.loadState();
+    const session = this.requireSession();
+    const student = this.assertStudentAccess(state, session, studentId);
+    const existing = state.bodyCompByStudent?.[studentId];
+    if (existing) return existing;
+    const seed = createInitialDemoState();
+    if (seed.bodyCompByStudent?.[studentId]) return seed.bodyCompByStudent[studentId];
+    return {
+      studentId,
+      height: student.height || '5\'11"',
+      weightLbs: student.weightLbs || 170,
+      updatedAt: new Date().toISOString(),
+      maxLifts: {
+        backSquatLbs: 215,
+        trapBarDeadliftLbs: 265,
+        benchPressLbs: 155,
+        bentOverRowLbs: 140,
+        overheadPressLbs: 95,
+        rotationalPowerLbs: 55,
+        gripLbs: 105,
+        calfRaiseLbs: 200,
+      },
+    };
+  }
+
+  async saveBodyCompPlan(plan: BodyCompPlan): Promise<BodyCompPlan> {
+    const state = this.loadState();
+    const session = this.requireSession();
+    this.assertStudentAccess(state, session, plan.studentId);
+    const saved = { ...plan, updatedAt: new Date().toISOString() };
+    state.bodyCompByStudent = { ...(state.bodyCompByStudent ?? {}), [plan.studentId]: saved };
     this.saveState(state);
     this.notifyStudent(plan.studentId);
     return saved;

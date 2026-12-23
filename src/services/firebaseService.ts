@@ -23,6 +23,7 @@ import { httpsCallable } from 'firebase/functions';
 import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
 import type {
   AuthSession,
+  BodyCompPlan,
   CoachProfile,
   CoachUpdate,
   DailyQuote,
@@ -325,6 +326,48 @@ export class FirebaseService implements DataService {
     const session = await this.requireSession();
     const saved = { ...plan, updatedAt: new Date().toISOString() };
     await setDoc(doc(db, 'coaches', session.coachId, 'students', plan.studentId, 'plans', 'progress'), saved);
+    return saved;
+  }
+
+  async getBodyCompPlan(studentId: string): Promise<BodyCompPlan> {
+    const { db } = getFirebaseClients();
+    const session = await this.requireSession();
+    const snap = await getDoc(doc(db, 'coaches', session.coachId, 'students', studentId, 'plans', 'bodycomp'));
+    if (snap.exists()) return snap.data() as BodyCompPlan;
+    const student = await this.getStudent(studentId);
+    return {
+      studentId,
+      height: student?.height || '5\'11"',
+      weightLbs: student?.weightLbs || 170,
+      updatedAt: new Date().toISOString(),
+      maxLifts: {
+        backSquatLbs: 215,
+        trapBarDeadliftLbs: 265,
+        benchPressLbs: 155,
+        bentOverRowLbs: 140,
+        overheadPressLbs: 95,
+        rotationalPowerLbs: 55,
+        gripLbs: 105,
+        calfRaiseLbs: 200,
+      },
+    };
+  }
+
+  async saveBodyCompPlan(plan: BodyCompPlan): Promise<BodyCompPlan> {
+    const { db } = getFirebaseClients();
+    const session = await this.requireSession();
+    const saved: BodyCompPlan = {
+      studentId: plan.studentId,
+      height: plan.height,
+      weightLbs: plan.weightLbs,
+      maxLifts: plan.maxLifts,
+      updatedAt: new Date().toISOString(),
+      ...(typeof plan.bodyFatPct === 'number' && Number.isFinite(plan.bodyFatPct)
+        ? { bodyFatPct: plan.bodyFatPct }
+        : {}),
+      ...(typeof plan.coachNotes === 'string' ? { coachNotes: plan.coachNotes } : {}),
+    };
+    await setDoc(doc(db, 'coaches', session.coachId, 'students', plan.studentId, 'plans', 'bodycomp'), saved);
     return saved;
   }
 

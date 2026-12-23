@@ -6,6 +6,7 @@ import {
   Dumbbell,
   LogOut,
   MessageSquare,
+  Scan,
   SplitSquareHorizontal,
   TrendingUp,
   User,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import type {
   AuthSession,
+  BodyCompPlan,
   CoachProfile,
   CoachUpdate,
   DailyQuote,
@@ -38,6 +40,7 @@ import { ProCompareTab } from './components/pro/ProCompareTab';
 import { WorkoutsTab } from './components/tabs/WorkoutsTab';
 import { NutritionTab } from './components/tabs/NutritionTab';
 import { ProgressTab } from './components/progress/ProgressTab';
+import { BodyCompositionTab } from './components/bodycomp/BodyCompositionTab';
 import { UpdatesTab } from './components/tabs/UpdatesTab';
 import { ProfileTab } from './components/tabs/ProfileTab';
 
@@ -45,6 +48,7 @@ type WorkspaceTab =
   | 'video'
   | 'deep-analysis'
   | 'pro-compare'
+  | 'body-comp'
   | 'workouts'
   | 'nutrition'
   | 'progress'
@@ -55,6 +59,7 @@ const TAB_ITEMS: { id: WorkspaceTab; label: string; icon: React.ComponentType<{ 
   { id: 'video', label: 'Video', icon: Video },
   { id: 'deep-analysis', label: 'Deep Analysis', icon: Activity },
   { id: 'pro-compare', label: 'Pro Compare', icon: SplitSquareHorizontal },
+  { id: 'body-comp', label: 'Body Comp', icon: Scan },
   { id: 'workouts', label: 'Workouts', icon: Dumbbell },
   { id: 'nutrition', label: 'Nutrition', icon: Apple },
   { id: 'progress', label: 'Progress', icon: TrendingUp },
@@ -79,6 +84,7 @@ export default function App() {
   const [workoutPlan, setWorkoutPlan] = useState<WorkoutPlan | null>(null);
   const [nutritionPlan, setNutritionPlan] = useState<NutritionPlan | null>(null);
   const [progressPlan, setProgressPlan] = useState<ProgressPlan | null>(null);
+  const [bodyCompPlan, setBodyCompPlan] = useState<BodyCompPlan | null>(null);
   const [updates, setUpdates] = useState<CoachUpdate[]>([]);
   const [dailyQuotes, setDailyQuotes] = useState<Record<string, DailyQuote>>({});
   const [proRefs, setProRefs] = useState<ProReference[]>([]);
@@ -120,11 +126,12 @@ export default function App() {
 
   const loadStudentData = useCallback(
     async (studentId: string) => {
-      const [vids, wp, np, pp, upds] = await Promise.all([
+      const [vids, wp, np, pp, bcp, upds] = await Promise.all([
         service.listVideos(studentId),
         service.getWorkoutPlan(studentId),
         service.getNutritionPlan(studentId),
         service.getProgressPlan(studentId),
+        service.getBodyCompPlan(studentId),
         service.listUpdates(studentId),
       ]);
       setVideos(vids);
@@ -132,6 +139,7 @@ export default function App() {
       setWorkoutPlan(wp);
       setNutritionPlan(np);
       setProgressPlan(pp);
+      setBodyCompPlan(bcp);
       setUpdates(upds);
     },
     [service]
@@ -227,6 +235,7 @@ export default function App() {
     setWorkoutPlan(null);
     setNutritionPlan(null);
     setProgressPlan(null);
+    setBodyCompPlan(null);
     setUpdates([]);
     setDailyQuotes({});
     setProRefs([]);
@@ -588,6 +597,26 @@ export default function App() {
                 onSaveProReference={async (ref, blob) => {
                   await service.saveProReference(ref, blob);
                   setProRefs(await service.listProReferences());
+                }}
+              />
+            )}
+
+            {activeTab === 'body-comp' && bodyCompPlan && (
+              <BodyCompositionTab
+                key={activeStudent.id}
+                student={activeStudent}
+                plan={bodyCompPlan}
+                isCoach={isCoach}
+                onSavePlan={async (nextPlan) => {
+                  const saved = await service.saveBodyCompPlan(nextPlan);
+                  setBodyCompPlan(saved);
+                  if (isCoach) {
+                    await service.updateStudentProfile(activeStudent.id, {
+                      height: saved.height,
+                      weightLbs: saved.weightLbs,
+                    });
+                    setStudents(await service.listStudents());
+                  }
                 }}
               />
             )}

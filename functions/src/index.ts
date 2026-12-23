@@ -222,6 +222,23 @@ export const provisionStudentAccount = onCall(async (request) => {
       },
       completedGoals: [],
     });
+    batch.set(stuRef.collection('plans').doc('bodycomp'), {
+      studentId,
+      height: studentDoc.height,
+      weightLbs: studentDoc.weightLbs,
+      maxLifts: {
+        backSquatLbs: 0,
+        trapBarDeadliftLbs: 0,
+        benchPressLbs: 0,
+        bentOverRowLbs: 0,
+        overheadPressLbs: 0,
+        rotationalPowerLbs: 0,
+        gripLbs: 0,
+        calfRaiseLbs: 0,
+      },
+      coachNotes: 'Enter athlete max lifts to generate comparable height/weight muscle indicators.',
+      updatedAt: nowIso,
+    });
     await batch.commit();
   } catch (err) {
     // Roll back orphaned Auth account if Firestore initialization fails

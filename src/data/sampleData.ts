@@ -1,4 +1,5 @@
 import type {
+  BodyCompPlan,
   CoachProfile,
   CoachUpdate,
   DailyQuote,
@@ -268,6 +269,7 @@ export interface DemoSeedState {
   workoutsByStudent: Record<string, WorkoutPlan>;
   nutritionByStudent: Record<string, NutritionPlan>;
   progressByStudent: Record<string, ProgressPlan>;
+  bodyCompByStudent?: Record<string, BodyCompPlan>;
   updatesByStudent: Record<string, CoachUpdate[]>;
   dailyQuotesByCoach: Record<string, Record<string, DailyQuote>>;
   proRefsByCoach: Record<string, ProReference[]>;
@@ -833,6 +835,60 @@ export function createInitialDemoState(): DemoSeedState {
     ],
   };
 
+  const bodyCompByStudent: Record<string, BodyCompPlan> = {
+    'stu-marcus': {
+      studentId: 'stu-marcus',
+      height: '5\'11"',
+      weightLbs: 174,
+      bodyFatPct: 12.5,
+      updatedAt: nowIso,
+      maxLifts: {
+        backSquatLbs: 265,
+        trapBarDeadliftLbs: 315,
+        benchPressLbs: 175,
+        bentOverRowLbs: 155,
+        overheadPressLbs: 85,
+        rotationalPowerLbs: 72,
+        gripLbs: 118,
+        calfRaiseLbs: 190,
+      },
+    },
+    'stu-caleb': {
+      studentId: 'stu-caleb',
+      height: '6\'2"',
+      weightLbs: 192,
+      bodyFatPct: 11.8,
+      updatedAt: nowIso,
+      maxLifts: {
+        backSquatLbs: 295,
+        trapBarDeadliftLbs: 365,
+        benchPressLbs: 205,
+        bentOverRowLbs: 195,
+        overheadPressLbs: 125,
+        rotationalPowerLbs: 80,
+        gripLbs: 132,
+        calfRaiseLbs: 235,
+      },
+    },
+    'stu-devon': {
+      studentId: 'stu-devon',
+      height: '5\'10"',
+      weightLbs: 178,
+      bodyFatPct: 14.0,
+      updatedAt: nowIso,
+      maxLifts: {
+        backSquatLbs: 270,
+        trapBarDeadliftLbs: 300,
+        benchPressLbs: 150,
+        bentOverRowLbs: 135,
+        overheadPressLbs: 95,
+        rotationalPowerLbs: 52,
+        gripLbs: 122,
+        calfRaiseLbs: 255,
+      },
+    },
+  };
+
   return {
     coaches: { [coachId]: coach },
     credentials: {
@@ -880,6 +936,7 @@ export function createInitialDemoState(): DemoSeedState {
     workoutsByStudent,
     nutritionByStudent,
     progressByStudent,
+    bodyCompByStudent,
     updatesByStudent,
     dailyQuotesByCoach: { [coachId]: {} },
     proRefsByCoach: { [coachId]: [] },

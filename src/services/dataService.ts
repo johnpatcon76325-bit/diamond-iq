@@ -1,5 +1,6 @@
 import type {
   AuthSession,
+  BodyCompPlan,
   CoachProfile,
   CoachUpdate,
   DailyQuote,
@@ -78,6 +79,9 @@ export interface DataService {
 
   getProgressPlan(studentId: string): Promise<ProgressPlan>;
   saveProgressPlan(plan: ProgressPlan): Promise<ProgressPlan>;
+
+  getBodyCompPlan(studentId: string): Promise<BodyCompPlan>;
+  saveBodyCompPlan(plan: BodyCompPlan): Promise<BodyCompPlan>;
 
   listUpdates(studentId: string): Promise<CoachUpdate[]>;
   postUpdate(update: Omit<CoachUpdate, 'id' | 'createdAt'>): Promise<CoachUpdate>;

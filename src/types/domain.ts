@@ -102,6 +102,8 @@ export interface BiomechanicsReport {
   hipShoulderSeparationDeg: number;
   syncFrameSec: number;
   confidence: 'high' | 'medium' | 'low';
+  trackingQualityPct?: number;
+  trackingWarning?: string;
   weightTimeline: WeightLoadPoint[];
   perFrameJointTiers: Record<JointZoneId, PowerTier>[];
   phases: PhaseMarker[];
@@ -275,6 +277,62 @@ export interface ProgressPlan {
   currentGoal: ProgressGoalTier;
   completedGoals: ProgressGoalTier[];
   updatedAt: string;
+}
+
+export type MuscleGroupId =
+  | 'shoulders'
+  | 'chest'
+  | 'upperBack'
+  | 'coreObliques'
+  | 'forearmsGrip'
+  | 'quads'
+  | 'glutesHamstrings'
+  | 'calves';
+
+export interface MaxLiftInputs {
+  backSquatLbs: number;
+  trapBarDeadliftLbs: number;
+  benchPressLbs: number;
+  bentOverRowLbs: number;
+  overheadPressLbs: number;
+  rotationalPowerLbs: number;
+  gripLbs: number;
+  calfRaiseLbs: number;
+}
+
+export interface BodyCompPlan {
+  studentId: string;
+  height: string;
+  weightLbs: number;
+  bodyFatPct?: number;
+  maxLifts: MaxLiftInputs;
+  coachNotes?: string;
+  updatedAt: string;
+}
+
+export interface MuscleStrengthRating {
+  id: MuscleGroupId;
+  label: string;
+  liftLabel: string;
+  currentLbs: number;
+  comparableAvgLbs: number;
+  ratioPct: number;
+  gapLbs: number; // positive = lbs below comparable average; <= 0 = at or above average
+  tier: PowerTier;
+  baseballImpact: string;
+  recommendedExercises: string[];
+}
+
+export interface BodyCompositionReport {
+  heightInches: number;
+  weightLbs: number;
+  bmi: number;
+  frameLabel: string;
+  overallStrengthScore: number;
+  overallTier: PowerTier;
+  muscles: MuscleStrengthRating[];
+  priorityWeaknesses: MuscleStrengthRating[];
+  strongestGroups: MuscleStrengthRating[];
 }
 
 export interface CoachUpdate {

@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, AlertTriangle, Eye, Gauge, ShieldCheck } from 'lucide-react';
+import { Activity, AlertTriangle, Box, Eye, Gauge, ScanLine, ShieldCheck } from 'lucide-react';
 import type { MarkupStroke, VideoClip } from '../../types/domain';
 import { evaluateMechanics } from '../../biomechanics/evaluators';
 import { BottomControlDock } from '../video/BottomControlDock';
 import { SPenCanvas } from '../video/SPenCanvas';
 import { HologramScene, type HologramCameraPreset } from './HologramScene';
+import { VideoDigitalizedStage } from './VideoDigitalizedStage';
 import { findNearestFrameIndex, POWER_TIER_COLORS } from './hologramUtils';
 
 interface DeepAnalysisTabProps {
@@ -44,20 +45,16 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
   onSwitchToVideo,
 }) => {
   const isRealVideo = Boolean(resolvedVideoUrl && !resolvedVideoUrl.startsWith('sample://'));
-  const [cameraPreset, setCameraPreset] = useState<HologramCameraPreset>(
-    isRealVideo ? 'match' : 'threeQuarter'
+  const [renderMode, setRenderMode] = useState<'digitalized-video' | '3d-hologram'>(
+    isRealVideo ? 'digitalized-video' : '3d-hologram'
   );
-  const [digitalizeBlend, setDigitalizeBlend] = useState<number>(isRealVideo ? 0.45 : 0);
+  const [cameraPreset, setCameraPreset] = useState<HologramCameraPreset>('threeQuarter');
+  const [xrayIntensity, setXrayIntensity] = useState<number>(0.72);
   const timeRef = useRef(currentTimeSec);
   timeRef.current = currentTimeSec;
 
   useEffect(() => {
-    if (isRealVideo) {
-      setCameraPreset('match');
-      setDigitalizeBlend(0.45);
-    } else {
-      setDigitalizeBlend(0);
-    }
+    setRenderMode(isRealVideo ? 'digitalized-video' : '3d-hologram');
   }, [video?.id, isRealVideo]);
 
   // Drive live hologram playback clock directly inside Deep Analysis when Play is active
@@ -129,6 +126,19 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
 
   return (
     <div className="space-y-3">
+      {/* Tracking Quality Warning Banner (protects coach from wide/stadium low-visibility clips) */}
+      {report.trackingWarning && (
+        <div className="rounded-2xl bg-amber-500/15 border border-amber-400/45 px-4 py-3 flex items-start gap-3 text-xs text-amber-100">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div>
+            <span className="font-bold text-amber-200">
+              Tracking Quality {report.trackingQualityPct ?? 0}% —{' '}
+            </span>
+            {report.trackingWarning}
+          </div>
+        </div>
+      )}
+
       {/* Futuristic Dark Sci-Fi HUD Stage */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
         {/* Left HUD: Weight Load & Transfer Curve */}
@@ -233,32 +243,64 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
           </div>
         </div>
 
-        {/* Center Stage: Glowing Blue 3D Holographic Athlete */}
-        <div className="xl:col-span-6 relative rounded-2xl overflow-hidden border border-cyan-400/35 min-h-[420px] flex flex-col">
-          {/* Camera Angle Preset HUD Overlay */}
-          <div className="absolute top-3 left-3 z-30 flex items-center gap-1 rounded-xl bg-slate-950/85 border border-cyan-400/30 p-1 backdrop-blur">
-            <Eye className="w-3.5 h-3.5 text-cyan-400 ml-1.5 mr-1" />
-            {(
-              [
-                { id: 'match', label: 'Match Video' },
-                { id: 'threeQuarter', label: '3/4 Holo' },
-                { id: 'front', label: 'Front' },
-                { id: 'overhead', label: 'Top' },
-              ] as const
-            ).map((p) => (
+        {/* Center Stage: 1:1 Pixel-Locked Digitalized Athlete OR 360° 3D Hologram */}
+        <div className="xl:col-span-6 relative rounded-2xl overflow-hidden border border-cyan-400/35 min-h-[440px] flex flex-col bg-[#040812]">
+          {/* Mode & Camera HUD Bar */}
+          <div className="absolute top-3 left-3 z-30 flex flex-wrap items-center gap-1 rounded-xl bg-slate-950/88 border border-cyan-400/35 p-1 backdrop-blur">
+            {isRealVideo && (
               <button
-                key={p.id}
                 type="button"
-                onClick={() => setCameraPreset(p.id)}
-                className={`px-2 py-1 rounded-lg text-[11px] font-bold transition ${
-                  cameraPreset === p.id
+                onClick={() => setRenderMode('digitalized-video')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                  renderMode === 'digitalized-video'
                     ? 'bg-cyan-500 text-slate-950'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
-                {p.label}
+                <ScanLine className="w-3.5 h-3.5" />
+                Digitalize Video (1:1)
               </button>
-            ))}
+            )}
+            <button
+              type="button"
+              onClick={() => setRenderMode('3d-hologram')}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                renderMode === '3d-hologram'
+                  ? 'bg-cyan-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Box className="w-3.5 h-3.5" />
+              3D Hologram
+            </button>
+
+            {renderMode === '3d-hologram' && (
+              <>
+                <span className="w-px h-4 bg-slate-700 mx-0.5" />
+                <Eye className="w-3.5 h-3.5 text-cyan-400 mx-0.5" />
+                {(
+                  [
+                    { id: 'match', label: 'Side' },
+                    { id: 'threeQuarter', label: '3/4' },
+                    { id: 'front', label: 'Front' },
+                    { id: 'overhead', label: 'Top' },
+                  ] as const
+                ).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setCameraPreset(p.id)}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-bold transition ${
+                      cameraPreset === p.id
+                        ? 'bg-cyan-500/30 text-cyan-100 border border-cyan-400/50'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </>
+            )}
           </div>
 
           {/* Color Legend Top-Right */}
@@ -278,19 +320,29 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
           </div>
 
           <div className="flex-1 relative">
-            <HologramScene
-              frame={activeFrame}
-              mode={video.mode}
-              handedness={video.handedness}
-              athleteWeightLbs={athleteWeightLbs}
-              jointTiers={activeJointTiers}
-              rearLoadPct={activeWeight.rearPct}
-              frontLoadPct={activeWeight.frontPct}
-              cameraPreset={cameraPreset}
-              videoUrl={resolvedVideoUrl}
-              videoTimeSec={currentTimeSec}
-              videoDigitalizeBlend={cameraPreset === 'match' ? digitalizeBlend : 0}
-            />
+            {renderMode === 'digitalized-video' && resolvedVideoUrl ? (
+              <VideoDigitalizedStage
+                videoUrl={resolvedVideoUrl}
+                currentTimeSec={currentTimeSec}
+                frame={activeFrame}
+                report={report}
+                activeWeight={activeWeight}
+                activeJointTiers={activeJointTiers}
+                handedness={video.handedness}
+                xrayIntensity={xrayIntensity}
+              />
+            ) : (
+              <HologramScene
+                frame={activeFrame}
+                mode={video.mode}
+                handedness={video.handedness}
+                athleteWeightLbs={athleteWeightLbs}
+                jointTiers={activeJointTiers}
+                rearLoadPct={activeWeight.rearPct}
+                frontLoadPct={activeWeight.frontPct}
+                cameraPreset={cameraPreset}
+              />
+            )}
 
             <SPenCanvas
               active={drawMode}
@@ -305,21 +357,21 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
 
           <div className="bg-slate-950/95 border-t border-cyan-500/20 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
             <span>
-              {isRealVideo
-                ? 'Live Digitalized Athlete · Drag to inspect 360°'
-                : 'Sculpted 3D Athlete Hologram · Drag to rotate 360° (Record/Import real video to overlay live digitalization)'}
+              {renderMode === 'digitalized-video'
+                ? `1:1 Pixel-Locked X-Ray Digitalization · Tracking ${report.trackingQualityPct ?? 90}%`
+                : 'Sculpted 3D Athlete Hologram · Drag to rotate 360°'}
             </span>
             <div className="flex items-center gap-3">
-              {isRealVideo && cameraPreset === 'match' && (
+              {renderMode === 'digitalized-video' && (
                 <label className="inline-flex items-center gap-1.5 text-[10px] text-cyan-200 font-semibold">
-                  <span>Video Digitalize:</span>
+                  <span>X-Ray Depth:</span>
                   <input
                     type="range"
-                    min={0}
-                    max={0.75}
+                    min={0.15}
+                    max={1}
                     step={0.05}
-                    value={digitalizeBlend}
-                    onChange={(e) => setDigitalizeBlend(Number(e.target.value))}
+                    value={xrayIntensity}
+                    onChange={(e) => setXrayIntensity(Number(e.target.value))}
                     className="w-20 accent-cyan-400"
                   />
                 </label>

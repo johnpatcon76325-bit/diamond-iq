@@ -113,4 +113,46 @@ describe('Biomechanics Engine (Hitting, Pitching & Catching)', () => {
     expect(Number.isFinite(rep.hipShoulderSeparationDeg)).toBe(true);
     expect(rep.hipShoulderSeparationDeg).toBeLessThanOrEqual(180);
   });
+
+  it('auto-detects the actual swing peak even inside a padded clip and handles mirrored camera facing', () => {
+    const coreSwing = generatePoseSequence('hitting', 'R', { faultLevel: 'pro', frameCount: 30, durationSec: 1.5 });
+    // Pad 20 idle stance frames at the start so the real swing occurs in the second half (not hardcoded 25%/68%)
+    const idlePrefix = Array.from({ length: 20 }, (_, i) => ({
+      timeSec: Number((i * 0.05).toFixed(3)),
+      landmarks2D: coreSwing[0].landmarks2D,
+      landmarks3D: coreSwing[0].landmarks3D,
+    }));
+    const shiftedSwing = coreSwing.map((f) => ({
+      ...f,
+      timeSec: Number((f.timeSec + 1.0).toFixed(3)),
+    }));
+    const padded = [...idlePrefix, ...shiftedSwing];
+    const report = evaluateMechanics('hitting', padded, 'R', 'side');
+
+    // Sync/contact phase must land inside the actual swing (> 1.3s), NOT in the idle prefix (< 1.0s)
+    const contactPhase = report.phases[report.phases.length - 1];
+    expect(contactPhase.timeSec).toBeGreaterThan(1.3);
+    expect(report.overallScore).toBeGreaterThanOrEqual(80);
+
+    // Suffix-padded clip: real swing in 0..1.5s, standing idle in 1.5..3.5s
+    const idleSuffix = Array.from({ length: 40 }, (_, i) => ({
+      timeSec: Number((1.55 + i * 0.05).toFixed(3)),
+      landmarks2D: coreSwing[coreSwing.length - 1].landmarks2D,
+      landmarks3D: coreSwing[coreSwing.length - 1].landmarks3D,
+    }));
+    const suffixReport = evaluateMechanics('hitting', [...coreSwing, ...idleSuffix], 'R', 'side');
+    const suffixContact = suffixReport.phases[suffixReport.phases.length - 1];
+    expect(suffixContact.timeSec).toBeLessThan(1.7);
+    expect(suffixContact.timeSec).toBeGreaterThan(0.7);
+
+    // Horizontally mirror every frame (as if filmed from the opposite side of the cage)
+    const mirrored = coreSwing.map((f) => ({
+      ...f,
+      landmarks2D: f.landmarks2D.map((lm) => ({ ...lm, x: 1 - lm.x })),
+      landmarks3D: f.landmarks3D.map((lm) => ({ ...lm, x: -lm.x })),
+    }));
+    const mirroredReport = evaluateMechanics('hitting', mirrored, 'R', 'side');
+    // Peak rear load must remain > 55% (not inverted to < 45%!)
+    expect(mirroredReport.peakRearLoadPct).toBeGreaterThanOrEqual(55);
+  });
 });

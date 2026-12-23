@@ -56,6 +56,7 @@ describe('DiamondIQ End-to-End Coach & Student Workflows', () => {
       'Video',
       'Deep Analysis',
       'Pro Compare',
+      'Body Comp',
       'Workouts',
       'Nutrition',
       'Progress',
