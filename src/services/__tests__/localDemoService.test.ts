@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { LocalDemoService } from '../localDemoService';
-import { getMorningQuoteForDate } from '../../data/quoteBank';
+import { getMorningQuoteForDate, QUOTE_BANK } from '../../data/quoteBank';
 
 describe('LocalDemoService (Multi-Tenant & Closed Student Provisioning)', () => {
   let service: LocalDemoService;
@@ -106,6 +106,15 @@ describe('LocalDemoService (Multi-Tenant & Closed Student Provisioning)', () => 
     const resolved = getMorningQuoteForDate('2026-12-22', customMap);
     expect(resolved.customByCoach).toBe(true);
     expect(resolved.text).toBe('Attack the fastball and trust your front-side block today.');
+
+    // Verify philosophical & military leadership quote bank coverage (no generic sports filler)
+    const authors = QUOTE_BANK.map((q) => q.author).join(' | ');
+    expect(authors).toContain('Marcus Aurelius');
+    expect(authors).toContain('Miyamoto Musashi');
+    expect(authors).toContain('Alexander the Great');
+    expect(authors).toContain('Julius Caesar');
+    expect(authors).toContain('Genghis Khan');
+    expect(authors).not.toContain('DiamondIQ Mindset');
   });
 
   it('enforces cross-tenant and cross-student isolation on videos, plans, and updates', async () => {
