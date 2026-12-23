@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Camera,
+  Cpu,
+  Crosshair,
   Film,
   PlayCircle,
   Scissors,
@@ -19,7 +21,11 @@ import type {
   VideoClip,
   VoiceoverBreakdown,
 } from '../../types/domain';
-import { extractPoseFromVideo } from '../../biomechanics/poseExtractor';
+import {
+  extractPoseFromVideo,
+  getCloudGpuEndpoint,
+  setCloudGpuEndpoint,
+} from '../../biomechanics/poseExtractor';
 import { evaluateMechanics } from '../../biomechanics/evaluators';
 import {
   clampTrimWindow,
@@ -115,6 +121,10 @@ export const VideoStudioTab: React.FC<VideoStudioTabProps> = ({
   const [isRecordingLive, setIsRecordingLive] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [analyzingPct, setAnalyzingPct] = useState<number | null>(null);
+  const [lockPlayerMode, setLockPlayerMode] = useState(false);
+  const [playerAnchor, setPlayerAnchor] = useState<{ x: number; y: number } | null>(null);
+  const [showGpuSettings, setShowGpuSettings] = useState(false);
+  const [cloudGpuUrl, setCloudGpuUrl] = useState<string>(() => getCloudGpuEndpoint());
 
   // Voiceover Breakdown state
   const [isRecordingVoiceover, setIsRecordingVoiceover] = useState(false);
@@ -558,8 +568,13 @@ export const VideoStudioTab: React.FC<VideoStudioTabProps> = ({
 
   const handleRunDeepAnalysis = async () => {
     if (!activeVideo) return;
+    const hasGpu = Boolean(getCloudGpuEndpoint());
     setAnalyzingPct(10);
-    setStatusMessage('Scanning video silhouette, 33 3D joints & weight transfer...');
+    setStatusMessage(
+      hasGpu
+        ? 'Sending trimmed clip to Cloud GPU (ViTPose-Large + YOLO11x-seg)...'
+        : 'Scanning video silhouette & 33 joints with PoseLandmarker Heavy...'
+    );
     try {
       let frames = activeVideo.poseFrames;
       if (!isSampleVideo && videoElRef.current) {
@@ -568,7 +583,8 @@ export const VideoStudioTab: React.FC<VideoStudioTabProps> = ({
           activeVideo.trimStartSec,
           activeVideo.trimEndSec,
           (pct) => setAnalyzingPct(pct),
-          activeVideo.id
+          activeVideo.id,
+          playerAnchor
         );
       }
       const report = evaluateMechanics(
@@ -651,6 +667,34 @@ export const VideoStudioTab: React.FC<VideoStudioTabProps> = ({
               <span>Import / 240fps</span>
               <input type="file" accept="video/*" onChange={handleImportFile} className="hidden" />
             </label>
+            {activeVideo && !isSampleVideo && (
+              <button
+                type="button"
+                onClick={() => setLockPlayerMode((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                  lockPlayerMode || playerAnchor
+                    ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                    : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                }`}
+              >
+                <Crosshair className="w-3.5 h-3.5" />
+                <span>{playerAnchor ? 'Player Locked' : lockPlayerMode ? 'Tap Player Now' : 'Lock Player'}</span>
+              </button>
+            )}
+            {isCoach && (
+              <button
+                type="button"
+                onClick={() => setShowGpuSettings((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                  cloudGpuUrl
+                    ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                    : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                }`}
+              >
+                <Cpu className="w-3.5 h-3.5" />
+                <span>{cloudGpuUrl ? 'Cloud GPU Ready' : 'Cloud GPU'}</span>
+              </button>
+            )}
             {activeVideo && (
               <button
                 type="button"
@@ -664,6 +708,42 @@ export const VideoStudioTab: React.FC<VideoStudioTabProps> = ({
             )}
           </div>
         </div>
+
+        {showGpuSettings && isCoach && (
+          <div className="hud-panel rounded-xl p-3.5 space-y-2 border-cyan-400/40 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-cyan-200 flex items-center gap-1.5">
+                <Cpu className="w-4 h-4 text-cyan-400" />
+                Path B Cloud GPU Endpoint (Modal ViTPose-Large + YOLO11x-seg)
+              </span>
+              <span className="text-[11px] text-slate-400">Free under Modal $30/mo credit</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="url"
+                value={cloudGpuUrl}
+                onChange={(e) => setCloudGpuUrl(e.target.value)}
+                placeholder="https://<handle>--diamond-iq-gpu-biomechanicsgpuanalyzer-web-app.modal.run"
+                className="flex-1 min-w-[240px] rounded-lg bg-slate-950 border border-slate-700 px-3 py-1.5 text-xs text-white font-mono"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setCloudGpuEndpoint(cloudGpuUrl);
+                  setShowGpuSettings(false);
+                  setStatusMessage(
+                    cloudGpuUrl.trim()
+                      ? 'Cloud GPU endpoint connected! Next "Run Deep Analysis" uses ViTPose-Large + YOLO11x-seg.'
+                      : 'Cloud GPU cleared — using local PoseLandmarker Heavy.'
+                  );
+                }}
+                className="rounded-lg bg-cyan-500 text-slate-950 font-bold px-3.5 py-1.5 text-xs"
+              >
+                Save URL
+              </button>
+            </div>
+          </div>
+        )}
 
         {statusMessage && (
           <div className="rounded-xl bg-cyan-500/15 border border-cyan-400/35 px-4 py-2 text-xs text-cyan-100">
@@ -710,8 +790,28 @@ export const VideoStudioTab: React.FC<VideoStudioTabProps> = ({
                   muted
                   onTimeUpdate={(e) => onTimeChange(Number(e.currentTarget.currentTime.toFixed(3)))}
                   onEnded={() => onPlayingChange(false)}
-                  className="w-full h-full object-contain"
+                  onClick={(e) => {
+                    if (!lockPlayerMode) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+                    setPlayerAnchor({ x: nx, y: ny });
+                    setLockPlayerMode(false);
+                    setStatusMessage('Player locked! Click "Run Deep Analysis" to track this exact athlete.');
+                  }}
+                  className={`w-full h-full object-contain ${lockPlayerMode ? 'cursor-crosshair' : ''}`}
                 />
+              )}
+
+              {!isSampleVideo && playerAnchor && (
+                <div
+                  className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2"
+                  style={{ left: `${playerAnchor.x * 100}%`, top: `${playerAnchor.y * 100}%` }}
+                >
+                  <div className="w-8 h-8 rounded-full border-2 border-amber-400 shadow-[0_0_14px_rgba(251,191,36,0.9)] flex items-center justify-center">
+                    <div className="w-2 h-2 rounded-full bg-amber-300" />
+                  </div>
+                </div>
               )}
 
               <SPenCanvas

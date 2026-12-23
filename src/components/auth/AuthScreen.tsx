@@ -1,15 +1,20 @@
 import React, { useState } from 'react';
 import { Activity, CreditCard, Lock, ShieldCheck } from 'lucide-react';
 import type { RegisterCoachInput } from '../../services/dataService';
+import { ThemeToggle, type AppThemeMode } from '../layout/ThemeToggle';
 
 interface AuthScreenProps {
   isDemoMode: boolean;
+  theme: AppThemeMode;
+  onChangeTheme: (theme: AppThemeMode) => void;
   onSignIn: (emailOrUsername: string, password: string) => Promise<void>;
   onRegisterCoach: (input: RegisterCoachInput) => Promise<void>;
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   isDemoMode,
+  theme,
+  onChangeTheme,
   onSignIn,
   onRegisterCoach,
 }) => {
@@ -59,7 +64,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center px-4 py-10 bg-[#050914] relative overflow-hidden">
+    <div className="app-shell min-h-screen flex items-center justify-center px-4 py-10 bg-[#050914] relative overflow-hidden">
+      <div className="absolute top-4 right-4 z-20">
+        <ThemeToggle theme={theme} onChangeTheme={onChangeTheme} />
+      </div>
       <div
         className="pointer-events-none absolute inset-0"
         style={{

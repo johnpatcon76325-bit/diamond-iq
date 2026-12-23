@@ -7,34 +7,135 @@ let cachedLandmarker: PoseLandmarker | null = null;
 // Monotonically increasing timestamp across ALL MediaPipe VIDEO calls in the browser session
 let globalLastTimestampMs = 0;
 
+const CLOUD_GPU_STORAGE_KEY = 'diamondiq_cloud_gpu_url';
+
 const WASM_ROOT =
   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22-rc.20250304/wasm';
+const HEAVY_MODEL_URL =
+  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/1/pose_landmarker_heavy.task';
 const FULL_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
+
+export function getCloudGpuEndpoint(): string {
+  try {
+    const saved = localStorage.getItem(CLOUD_GPU_STORAGE_KEY)?.trim();
+    if (saved) return saved.replace(/\/+$/, '');
+  } catch {
+    // ignore
+  }
+  const envUrl = (import.meta.env.VITE_CLOUD_POSE_API_URL as string | undefined)?.trim();
+  return envUrl ? envUrl.replace(/\/+$/, '') : '';
+}
+
+export function setCloudGpuEndpoint(url: string): void {
+  try {
+    const clean = url.trim().replace(/\/+$/, '');
+    if (clean) localStorage.setItem(CLOUD_GPU_STORAGE_KEY, clean);
+    else localStorage.removeItem(CLOUD_GPU_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
 
 async function getPoseLandmarker(): Promise<PoseLandmarker> {
   if (cachedLandmarker) return cachedLandmarker;
   const vision = await FilesetResolver.forVisionTasks(WASM_ROOT);
-  const createWithDelegate = (delegate: 'GPU' | 'CPU') =>
+  const createModel = (modelUrl: string, delegate: 'GPU' | 'CPU') =>
     PoseLandmarker.createFromOptions(vision, {
       baseOptions: {
-        modelAssetPath: FULL_MODEL_URL,
+        modelAssetPath: modelUrl,
         delegate,
       },
       runningMode: 'VIDEO',
-      numPoses: 3, // Detect up to 3 people so we stay locked on the athlete (not catcher/umpire)
-      minPoseDetectionConfidence: 0.45,
-      minPosePresenceConfidence: 0.45,
-      minTrackingConfidence: 0.45,
-      outputSegmentationMasks: true, // Pixel-exact athlete silhouette cutout for 1:1 digitalization
+      numPoses: 3,
+      minPoseDetectionConfidence: 0.42,
+      minPosePresenceConfidence: 0.42,
+      minTrackingConfidence: 0.42,
+      outputSegmentationMasks: true,
     });
 
+  // Prefer Heavy (highest accuracy in-browser BlazePose) with graceful fallback to Full/CPU
   try {
-    cachedLandmarker = await createWithDelegate('GPU');
+    cachedLandmarker = await createModel(HEAVY_MODEL_URL, 'GPU');
   } catch {
-    cachedLandmarker = await createWithDelegate('CPU');
+    try {
+      cachedLandmarker = await createModel(FULL_MODEL_URL, 'GPU');
+    } catch {
+      cachedLandmarker = await createModel(FULL_MODEL_URL, 'CPU');
+    }
   }
   return cachedLandmarker;
+}
+
+function decodeBase64ToUint8(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/**
+ * Calls the Modal Cloud GPU ViTPose-Large + YOLO11x-seg endpoint when configured.
+ * Returns null if not configured or unreachable so caller can fall back cleanly.
+ */
+async function tryCloudGpuExtraction(
+  videoUrl: string,
+  trimStartSec: number,
+  trimEndSec: number,
+  anchorXY?: { x: number; y: number } | null,
+  onProgress?: (pct: number) => void,
+  clipId?: string
+): Promise<{ frames: PoseFrame[]; engine: string } | null> {
+  const baseUrl = getCloudGpuEndpoint();
+  if (!baseUrl || !videoUrl || videoUrl.startsWith('sample://')) return null;
+
+  try {
+    onProgress?.(18);
+    const vidResp = await fetch(videoUrl);
+    if (!vidResp.ok) return null;
+    const blob = await vidResp.blob();
+
+    onProgress?.(35);
+    const form = new FormData();
+    form.append('video', blob, 'clip.mp4');
+    form.append('trim_start', String(Math.max(0, trimStartSec)));
+    form.append('trim_end', String(Math.max(trimStartSec + 0.2, trimEndSec)));
+    if (anchorXY) {
+      form.append('anchor_x', String(anchorXY.x));
+      form.append('anchor_y', String(anchorXY.y));
+    }
+
+    const analyzeUrl = baseUrl.endsWith('/analyze') ? baseUrl : `${baseUrl}/analyze`;
+    const res = await fetch(analyzeUrl, { method: 'POST', body: form });
+    if (!res.ok) return null;
+    onProgress?.(85);
+
+    const data = (await res.json()) as {
+      engine?: string;
+      poseFrames?: PoseFrame[];
+      silhouetteMasks?: { timeSec: number; width: number; height: number; alphaB64: string }[];
+    };
+
+    if (!data.poseFrames || data.poseFrames.length === 0) return null;
+
+    if (clipId && data.silhouetteMasks && data.silhouetteMasks.length > 0) {
+      const decoded: SilhouetteMaskFrame[] = data.silhouetteMasks.map((m) => ({
+        timeSec: m.timeSec,
+        width: m.width,
+        height: m.height,
+        alpha: decodeBase64ToUint8(m.alphaB64),
+      }));
+      saveSilhouetteMasks(clipId, decoded);
+    }
+
+    onProgress?.(100);
+    return {
+      frames: data.poseFrames,
+      engine: data.engine || 'modal-vitpose-gpu',
+    };
+  } catch {
+    return null;
+  }
 }
 
 function seekVideo(videoEl: HTMLVideoElement, timeSec: number): Promise<void> {
@@ -92,18 +193,19 @@ function averageCoreVisibility(lms: Landmark3D[]): number {
 
 /**
  * Selects the primary athlete among up to 3 detected people in frame (e.g. batter vs catcher/umpire).
- * Strongly favors temporal continuity with the previously tracked pelvis once locked, plus
- * foreground height and visibility.
+ * Strongly respects a coach-clicked anchorXY pin on frame 0 and temporal continuity thereafter.
  */
 function pickPrimaryAthleteIndex(
   result: PoseLandmarkerResult,
-  prevPelvis: { x: number; y: number } | null
+  prevPelvis: { x: number; y: number } | null,
+  anchorXY?: { x: number; y: number } | null
 ): number {
   const candidates = result.landmarks ?? [];
   if (candidates.length <= 1) return 0;
 
   let bestIdx = 0;
   let bestScore = -Infinity;
+  const targetRef = prevPelvis || anchorXY;
 
   for (let i = 0; i < candidates.length; i++) {
     const raw = candidates[i];
@@ -119,11 +221,11 @@ function pickPrimaryAthleteIndex(
     for (const k of [0, 11, 12, 23, 24, 25, 26, 27, 28]) visSum += raw[k]?.visibility ?? 0.5;
     const avgVis = visSum / 9;
 
-    const continuity = prevPelvis
-      ? Math.max(0, 1 - Math.hypot(pelvisX - prevPelvis.x, pelvisY - prevPelvis.y) * 3.2) * 2.2
+    const continuity = targetRef
+      ? Math.max(0, 1 - Math.hypot(pelvisX - targetRef.x, pelvisY - targetRef.y) * 3.4) * 2.8
       : (1 - centerDist) * 0.9;
 
-    const score = continuity + bodyHeight * 1.8 + avgVis * 0.8;
+    const score = continuity + bodyHeight * 1.65 + avgVis * 0.8;
     if (score > bestScore) {
       bestScore = score;
       bestIdx = i;
@@ -133,10 +235,6 @@ function pickPrimaryAthleteIndex(
   return bestIdx;
 }
 
-/**
- * Downsamples a MediaPipe Float32 segmentation mask to a compact 160xH Uint8Array
- * so 60-90 frames take ~1 MB RAM and render cleanly at 60fps.
- */
 function downsampleMask(
   src: Float32Array,
   srcW: number,
@@ -159,10 +257,6 @@ function downsampleMask(
   return { width: w, height: h, alpha };
 }
 
-/**
- * Removes wild single-frame outlier jumps (e.g., snapping briefly to a background spectator)
- * by clamping sudden > 22% frame-width pelvis teleports back toward the tracked athlete.
- */
 function suppressOutlierJumps(frames: PoseFrame[]): PoseFrame[] {
   if (frames.length <= 2) return frames;
   const out: PoseFrame[] = [frames[0]];
@@ -190,16 +284,32 @@ function suppressOutlierJumps(frames: PoseFrame[]): PoseFrame[] {
 }
 
 /**
- * Extracts 33 2D + metric 3D landmarks AND pixel-exact body segmentation masks from a real video
- * across [trimStartSec, trimEndSec] using MediaPipe PoseLandmarker Full.
+ * Extracts 33 2D + metric 3D landmarks & silhouette masks from a real video.
+ * Routes automatically to Path B Modal Cloud GPU (ViTPose-Large + YOLO11x-seg) if configured,
+ * and falls back seamlessly to local MediaPipe PoseLandmarker Heavy.
  */
 export async function extractPoseFromVideo(
   videoEl: HTMLVideoElement,
   trimStartSec: number,
   trimEndSec: number,
   onProgress?: (pct: number) => void,
-  clipId?: string
+  clipId?: string,
+  anchorXY?: { x: number; y: number } | null
 ): Promise<PoseFrame[]> {
+  // 1. Try Path B Cloud GPU (ViTPose + YOLO11x-seg) if configured
+  const cloudResult = await tryCloudGpuExtraction(
+    videoEl.currentSrc || videoEl.src,
+    trimStartSec,
+    trimEndSec,
+    anchorXY,
+    onProgress,
+    clipId
+  );
+  if (cloudResult && cloudResult.frames.length > 0) {
+    return cloudResult.frames;
+  }
+
+  // 2. Local Browser Fallback: MediaPipe PoseLandmarker Heavy
   const landmarker = await getPoseLandmarker();
   const safeStart = Math.max(0, Number.isFinite(trimStartSec) ? trimStartSec : 0);
   const rawDur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : trimEndSec;
@@ -212,7 +322,6 @@ export async function extractPoseFromVideo(
   const prevTime = videoEl.currentTime;
   videoEl.pause();
 
-  // Ensure initial video frame is decoded before reading dimensions or seeking
   if (videoEl.readyState < 2) {
     await new Promise<void>((resolve) => {
       const done = () => {
@@ -231,7 +340,6 @@ export async function extractPoseFromVideo(
   const srcH = videoEl.videoHeight || 540;
   const videoAspect = srcW / Math.max(1, srcH);
 
-  // Draw each seeked frame into an offscreen canvas so MediaPipe always reads a freshly decoded frame
   const workW = Math.min(960, srcW);
   const workH = Math.max(180, Math.round((workW * srcH) / Math.max(1, srcW)));
   const workCanvas = document.createElement('canvas');
@@ -256,7 +364,7 @@ export async function extractPoseFromVideo(
 
     const result = landmarker.detectForVideo(inputSource, globalLastTimestampMs);
     try {
-      const bestIdx = pickPrimaryAthleteIndex(result, prevPelvis);
+      const bestIdx = pickPrimaryAthleteIndex(result, prevPelvis, anchorXY);
       const raw2D = result.landmarks?.[bestIdx] ?? [];
       const raw3D = result.worldLandmarks?.[bestIdx] ?? raw2D;
 
@@ -286,7 +394,6 @@ export async function extractPoseFromVideo(
           videoAspect,
         });
 
-        // Capture pixel-exact silhouette mask for this athlete
         const rawMask = result.segmentationMasks?.[bestIdx] ?? result.segmentationMasks?.[0];
         if (rawMask && rawMask.width > 0 && rawMask.height > 0) {
           const f32 = rawMask.getAsFloat32Array();
@@ -295,13 +402,12 @@ export async function extractPoseFromVideo(
         }
       }
     } finally {
-      // CRITICAL: always close MediaPipe MPMask objects to avoid GPU/WASM memory leaks
       if (result.segmentationMasks) {
         for (const m of result.segmentationMasks) {
           try {
             m.close();
           } catch {
-            // ignore already closed
+            // ignore
           }
         }
       }

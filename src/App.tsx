@@ -34,6 +34,7 @@ import { evaluateProgressMilestones } from './progress/milestoneEngine';
 import { AuthScreen } from './components/auth/AuthScreen';
 import { CoachDashboard } from './components/coach/CoachDashboard';
 import { MorningQuoteBanner } from './components/layout/MorningQuoteBanner';
+import { ThemeToggle, type AppThemeMode } from './components/layout/ThemeToggle';
 import { VideoStudioTab } from './components/video/VideoStudioTab';
 import { DeepAnalysisTab } from './components/hologram/DeepAnalysisTab';
 import { ProCompareTab } from './components/pro/ProCompareTab';
@@ -76,6 +77,24 @@ export default function App() {
   const [students, setStudents] = useState<StudentProfile[]>([]);
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('video');
+  const [theme, setTheme] = useState<AppThemeMode>(() => {
+    try {
+      const saved = localStorage.getItem('diamondiq_theme');
+      if (saved === 'day' || saved === 'night') return saved;
+    } catch {
+      // ignore
+    }
+    return 'day';
+  });
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem('diamondiq_theme', theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
 
   // Student-scoped live data
   const [videos, setVideos] = useState<VideoClip[]>([]);
@@ -261,11 +280,16 @@ export default function App() {
 
   if (!session) {
     return (
-      <AuthScreen
-        isDemoMode={service.isDemoMode}
-        onSignIn={handleSignIn}
-        onRegisterCoach={handleRegisterCoach}
-      />
+      <>
+        {theme === 'night' && <div className="night-red-ambiance" aria-hidden="true" />}
+        <AuthScreen
+          isDemoMode={service.isDemoMode}
+          theme={theme}
+          onChangeTheme={setTheme}
+          onSignIn={handleSignIn}
+          onRegisterCoach={handleRegisterCoach}
+        />
+      </>
     );
   }
 
@@ -380,9 +404,10 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#050914] text-slate-100 flex flex-col">
+    <div className="app-shell min-h-screen bg-[#050914] text-slate-100 flex flex-col">
+      {theme === 'night' && <div className="night-red-ambiance" aria-hidden="true" />}
       {/* Persistent Top Header */}
-      <header className="sticky top-0 z-40 bg-[#050914]/92 backdrop-blur-md border-b border-cyan-500/20 px-4 py-3">
+      <header className="app-header sticky top-0 z-40 bg-[#050914]/92 backdrop-blur-md border-b border-cyan-500/20 px-4 py-3">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             {isCoach && activeStudent && (
@@ -416,7 +441,8 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <ThemeToggle theme={theme} onChangeTheme={setTheme} />
             {service.isDemoMode && (
               <button
                 type="button"
