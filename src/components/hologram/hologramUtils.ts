@@ -1,0 +1,192 @@
+import type { Handedness, JointZoneId, MechanicMode, PoseFrame, PowerTier } from '../../types/domain';
+
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface HologramPose {
+  joints: Vec3[]; // 33 upright meters-scale joints, feet near y = 0
+  spineMid: Vec3;
+  pelvisMid: Vec3;
+  shoulderMid: Vec3;
+  batSegment?: { handle: Vec3; tip: Vec3 };
+  releaseArc?: Vec3[];
+}
+
+export const POWER_TIER_COLORS: Record<
+  PowerTier,
+  { hex: string; glow: string; label: string; bgClass: string; textClass: string }
+> = {
+  green: {
+    hex: '#22C55E',
+    glow: 'rgba(34, 197, 94, 0.72)',
+    label: 'Optimal Transfer',
+    bgClass: 'bg-emerald-500/20 border-emerald-400/50',
+    textClass: 'text-emerald-300',
+  },
+  yellow: {
+    hex: '#EAB308',
+    glow: 'rgba(234, 179, 8, 0.72)',
+    label: 'Minor Leak',
+    bgClass: 'bg-amber-500/20 border-amber-400/50',
+    textClass: 'text-amber-300',
+  },
+  orange: {
+    hex: '#F97316',
+    glow: 'rgba(249, 115, 22, 0.78)',
+    label: 'Moderate Power Loss',
+    bgClass: 'bg-orange-500/20 border-orange-400/50',
+    textClass: 'text-orange-300',
+  },
+  red: {
+    hex: '#EF4444',
+    glow: 'rgba(239, 68, 68, 0.85)',
+    label: 'Major Power Loss',
+    bgClass: 'bg-red-500/20 border-red-400/50',
+    textClass: 'text-red-300',
+  },
+};
+
+export function midpoint(a: Vec3, b: Vec3): Vec3 {
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 };
+}
+
+function makeNeutralStance(): Vec3[] {
+  const j: Vec3[] = Array.from({ length: 33 }, () => ({ x: 0, y: 1.0, z: 0 }));
+  j[0] = { x: 0, y: 1.66, z: 0.04 };
+  j[11] = { x: 0.19, y: 1.42, z: 0 };
+  j[12] = { x: -0.19, y: 1.42, z: 0 };
+  j[13] = { x: 0.27, y: 1.16, z: 0.08 };
+  j[14] = { x: -0.27, y: 1.16, z: 0.08 };
+  j[15] = { x: 0.22, y: 0.96, z: 0.16 };
+  j[16] = { x: -0.22, y: 0.96, z: 0.16 };
+  j[23] = { x: 0.12, y: 0.94, z: 0 };
+  j[24] = { x: -0.12, y: 0.94, z: 0 };
+  j[25] = { x: 0.17, y: 0.5, z: 0.05 };
+  j[26] = { x: -0.17, y: 0.5, z: 0.05 };
+  j[27] = { x: 0.2, y: 0.08, z: 0 };
+  j[28] = { x: -0.2, y: 0.08, z: 0 };
+  return j;
+}
+
+/**
+ * Converts a MediaPipe PoseFrame into upright 3D hologram coordinates (meters, feet resting near y = 0).
+ */
+export function landmarksToHologramPose(
+  frame: PoseFrame | undefined,
+  mode: MechanicMode,
+  handedness: Handedness
+): HologramPose {
+  const raw = frame?.landmarks2D;
+  if (!raw || raw.length < 29) {
+    const joints = makeNeutralStance();
+    const pelvisMid = midpoint(joints[23], joints[24]);
+    const shoulderMid = midpoint(joints[11], joints[12]);
+    return {
+      joints,
+      pelvisMid,
+      shoulderMid,
+      spineMid: midpoint(pelvisMid, shoulderMid),
+    };
+  }
+
+  // Normalize scale from 2D frame (0..1) + 3D depth z into ~1.72m upright athlete
+  const ankleMinY = Math.max(raw[27]?.y ?? 0.88, raw[28]?.y ?? 0.88);
+  const headY = raw[0]?.y ?? 0.22;
+  const pixelHeight = Math.max(0.25, ankleMinY - headY);
+  const scale = 1.66 / pixelHeight;
+  const centerX = ((raw[23]?.x ?? 0.5) + (raw[24]?.x ?? 0.5)) / 2;
+
+  const joints: Vec3[] = Array.from({ length: 33 }, (_, i) => {
+    const p2 = raw[i] ?? { x: 0.5, y: 0.5, z: 0, visibility: 0 };
+    const p3 = frame?.landmarks3D?.[i];
+    const x = Number.isFinite(p2.x) ? (p2.x - centerX) * scale : 0;
+    const y = Number.isFinite(p2.y) ? Math.max(0.02, (ankleMinY - p2.y) * scale + 0.06) : 0.9;
+    const rawZ = p3 && Number.isFinite(p3.z) ? p3.z * 0.85 : Number.isFinite(p2.z) ? p2.z * scale * 0.65 : 0;
+    return { x, y, z: rawZ };
+  });
+
+  const pelvisMid = midpoint(joints[23], joints[24]);
+  const shoulderMid = midpoint(joints[11], joints[12]);
+  const spineMid = midpoint(pelvisMid, shoulderMid);
+
+  let batSegment: { handle: Vec3; tip: Vec3 } | undefined;
+  let releaseArc: Vec3[] | undefined;
+
+  if (mode === 'hitting') {
+    const handle = midpoint(joints[15], joints[16]);
+    const elbowMid = midpoint(joints[13], joints[14]);
+    const dx = handle.x - elbowMid.x;
+    const dy = handle.y - elbowMid.y + 0.14;
+    const dz = handle.z - elbowMid.z + 0.18;
+    const len = Math.max(0.05, Math.hypot(dx, dy, dz));
+    const batLen = 0.84;
+    batSegment = {
+      handle,
+      tip: {
+        x: handle.x + (dx / len) * batLen,
+        y: handle.y + (dy / len) * batLen,
+        z: handle.z + (dz / len) * batLen,
+      },
+    };
+  } else {
+    const throwingHand = handedness === 'R' ? joints[16] : joints[15];
+    const dir = handedness === 'R' ? 1 : -1;
+    releaseArc = [
+      throwingHand,
+      { x: throwingHand.x + dir * 0.36, y: throwingHand.y + 0.08, z: throwingHand.z + 0.12 },
+      { x: throwingHand.x + dir * 0.78, y: throwingHand.y + 0.02, z: throwingHand.z + 0.2 },
+    ];
+  }
+
+  return { joints, pelvisMid, shoulderMid, spineMid, batSegment, releaseArc };
+}
+
+export function getZoneAnchorPosition(
+  pose: HologramPose,
+  zone: JointZoneId,
+  handedness: Handedness
+): Vec3 {
+  const isR = handedness === 'R';
+  switch (zone) {
+    case 'rearHip':
+      return isR ? pose.joints[24] : pose.joints[23];
+    case 'pelvisCore':
+      return pose.spineMid;
+    case 'frontKnee':
+      return isR ? pose.joints[25] : pose.joints[26];
+    case 'shoulders':
+      return pose.shoulderMid;
+    case 'handsArm':
+      return isR ? pose.joints[16] : pose.joints[15];
+  }
+}
+
+export function isWebGLAvailable(): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = (canvas.getContext('webgl2') || canvas.getContext('webgl')) as WebGLRenderingContext | null;
+    if (!gl) return false;
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function findNearestFrameIndex(frames: PoseFrame[], timeSec: number): number {
+  if (frames.length <= 1) return 0;
+  let bestIdx = 0;
+  let bestDiff = Math.abs(frames[0].timeSec - timeSec);
+  for (let i = 1; i < frames.length; i++) {
+    const diff = Math.abs(frames[i].timeSec - timeSec);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}

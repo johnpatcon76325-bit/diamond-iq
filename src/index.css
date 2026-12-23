@@ -1,0 +1,55 @@
+@import "tailwindcss";
+
+:root {
+  --hud-bg: #050914;
+  --hud-surface: #0b1324;
+  --hud-border: rgba(56, 189, 248, 0.22);
+  --hud-cyan: #00e5ff;
+  --tier-green: #22c55e;
+  --tier-yellow: #eab308;
+  --tier-orange: #f97316;
+  --tier-red: #ef4444;
+}
+
+body {
+  background-color: var(--hud-bg);
+  color: #f1f5f9;
+  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  overscroll-behavior: none;
+}
+
+.hud-panel {
+  background: linear-gradient(160deg, rgba(11, 19, 36, 0.92), rgba(5, 9, 20, 0.94));
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  box-shadow: 0 0 24px rgba(0, 229, 255, 0.08), inset 0 1px 0 rgba(125, 211, 252, 0.12);
+  backdrop-filter: blur(10px);
+}
+
+.hud-glow-text {
+  text-shadow: 0 0 12px rgba(0, 229, 255, 0.45);
+}
+
+input[type="range"].diamond-scrub {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].diamond-scrub::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: rgba(56, 189, 248, 0.2);
+}
+
+input[type="range"].diamond-scrub::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  margin-top: -7px;
+  border-radius: 9999px;
+  background: #00e5ff;
+  border: 2px solid #050914;
+  box-shadow: 0 0 14px rgba(0, 229, 255, 0.85);
+}

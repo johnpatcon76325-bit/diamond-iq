@@ -1,0 +1,51 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isCoachOf(coachId) {
+      return isSignedIn()
+        && request.auth.token.role == 'coach'
+        && request.auth.token.coachId == coachId;
+    }
+    function isStudentOf(coachId, studentId) {
+      return isSignedIn()
+        && request.auth.token.role == 'student'
+        && request.auth.token.coachId == coachId
+        && request.auth.token.studentId == studentId;
+    }
+
+    match /coaches/{coachId}/students/{studentId}/videos/{videoId} {
+      allow read: if isCoachOf(coachId) || isStudentOf(coachId, studentId);
+      allow write: if (isCoachOf(coachId) || isStudentOf(coachId, studentId))
+        && request.resource.size < 250 * 1024 * 1024
+        && request.resource.contentType.matches('video/.*|application/octet-stream');
+    }
+
+    match /coaches/{coachId}/students/{studentId}/pose/{videoId} {
+      allow read: if isCoachOf(coachId) || isStudentOf(coachId, studentId);
+      allow write: if (isCoachOf(coachId) || isStudentOf(coachId, studentId))
+        && request.resource.size < 10 * 1024 * 1024
+        && request.resource.contentType.matches('application/json|application/octet-stream');
+    }
+
+    match /coaches/{coachId}/students/{studentId}/breakdowns/{breakdownId} {
+      allow read: if isCoachOf(coachId) || isStudentOf(coachId, studentId);
+      allow write: if isCoachOf(coachId)
+        && request.resource.size < 25 * 1024 * 1024
+        && request.resource.contentType.matches('audio/.*');
+    }
+
+    match /coaches/{coachId}/proReferences/{refId} {
+      allow read: if isCoachOf(coachId)
+        || (isSignedIn() && request.auth.token.coachId == coachId);
+      allow write: if isCoachOf(coachId)
+        && request.resource.size < 250 * 1024 * 1024;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

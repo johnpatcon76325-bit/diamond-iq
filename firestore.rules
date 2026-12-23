@@ -1,0 +1,982 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (DiamondIQ Multi-Tenant Coaching Platform)
+// ===============================================================
+//
+// Auth Custom Claims Contract:
+//   - Coach:   request.auth.token.role == 'coach'
+//              request.auth.token.coachId == coachId
+//              (Bootstrap: request.auth.uid == coachId before webhook claims settle)
+//   - Student: request.auth.token.role == 'student'
+//              request.auth.token.coachId == coachId
+//              request.auth.token.studentId == studentId
+//
+// Collection: coaches/{coachId}
+// Document ID: coachId (equals ownerUid for self-registered coaches)
+// Fields:
+//   - coachId: string (required, immutable, == coachId, 1..128 chars)
+//   - ownerUid: string (required, immutable, == request.auth.uid on create, 1..128 chars)
+//   - email: string (required, immutable, == request.auth.token.email case-insensitive, valid email, <= 254 chars)
+//   - displayName: string (required, 1..120 chars)
+//   - academyName: string (required, 1..150 chars)
+//   - subscriptionStatus: string (required, immutable by client, enum: active|trialing|past_due|canceled; MUST be 'past_due' on client create)
+//   - isFounder: bool (required, immutable by client; MUST be false on client create)
+//   - stripeCustomerId: string (optional, server-only, immutable by client, <= 128 chars)
+//   - stripeSubscriptionId: string (optional, server-only, immutable by client, <= 128 chars)
+//   - defaultQuoteSendHour: int (required, 0..23)
+//   - timezone: string (required, 1..64 chars)
+//   - createdAt: timestamp or ISO 8601 string (required, immutable)
+//   - updatedAt: timestamp or ISO 8601 string (optional)
+//
+// Collection: coaches/{coachId}/dailyQuotes/{dateKey}
+// Document ID: YYYY-MM-DD
+// Fields:
+//   - dateKey: string (required, == dateKey, YYYY-MM-DD)
+//   - text: string (required, 1..1000 chars)
+//   - author: string (required, 1..120 chars)
+//   - customByCoach: bool (required)
+//   - updatedAt: timestamp or ISO 8601 string (required)
+//
+// Collection: coaches/{coachId}/proReferences/{refId}
+// Document ID: refId
+// Fields:
+//   - id: string (required, immutable, == refId, 1..128 chars)
+//   - coachId: string (required, immutable, == coachId, 1..128 chars)
+//   - name: string (required, 1..120 chars)
+//   - subtitle: string (optional, 0..200 chars)
+//   - mode: string (required, enum: hitting|pitching|catching)
+//   - handedness: string (required, enum: R|L)
+//   - isBuiltIn: bool (optional; must be false if set by client)
+//   - videoUrl: string (optional, valid URL or empty, <= 2048 chars)
+//   - poseBlobUrl: string (optional, valid URL / gs:// or empty, <= 2048 chars)
+//   - syncFrameSec: number (required, 0..600)
+//   - poseFrames: list (optional, <= 600 items; omitted or [] when offloaded to poseBlobUrl)
+//   - benchmarkMetrics: map (required, keys: peakRearLoadPct, contactFrontLoadPct, hipShoulderSeparationDeg, targetPowerScore)
+//   - keyPoints: list of strings (required, <= 20 items, each <= 300 chars)
+//
+// Collection: coaches/{coachId}/students/{studentId}
+// Document ID: studentId (provisioned exclusively via Admin SDK provisionStudentAccount)
+// Fields:
+//   - id: string (required, immutable, == studentId, 1..128 chars)
+//   - coachId: string (required, immutable, == coachId, 1..128 chars)
+//   - userUid: string (required, immutable, 1..128 chars)
+//   - email: string (required, valid email, <= 254 chars)
+//   - name: string (required, 1..100 chars)
+//   - photoUrl: string or null (optional, valid URL or empty, <= 2048 chars)
+//   - age: int (required, 5..99)
+//   - gradYear: int (required, 1990..2050)
+//   - position: string (required, 1..60 chars)
+//   - bats: string (required, enum: R|L)
+//   - throws: string (required, enum: R|L)
+//   - height: string (required, 0..20 chars)
+//   - weightLbs: number (required, 0..500)
+//   - goals: string (required, 0..1000 chars)
+//   - prs: map (optional, <= 20 entries)
+//   - latestPowerScore: number (required, 0..100)
+//   - latestPowerTier: string (required, enum: green|yellow|orange|red)
+//   - unreadUploads: int (required, 0..10000)
+//   - pushEnabled: bool (required)
+//   - fcmTokens: list of strings (required, <= 10 items, each 1..512 chars)
+//   - timezone: string (required, 1..64 chars)
+//   - lastQuoteSentDateKey: string (optional, server-only, immutable by client, YYYY-MM-DD)
+//   - createdAt: timestamp or ISO 8601 string (optional, immutable)
+//   - updatedAt: timestamp or ISO 8601 string (required)
+//
+// Collection: coaches/{coachId}/students/{studentId}/videos/{videoId}
+// Document ID: videoId
+// Fields:
+//   - id: string (required, immutable, == videoId, 1..128 chars)
+//   - studentId: string (required, immutable, == studentId, 1..128 chars)
+//   - mode: string (required, enum: hitting|pitching|catching)
+//   - title: string (required, 1..200 chars)
+//   - source: string (required, immutable, enum: live_coach|student_upload|sample)
+//   - handedness: string (required, enum: R|L)
+//   - cameraAngle: string (required, enum: side|front|behind)
+//   - videoUrl: string (required, valid URL / sample:// / empty, <= 2048 chars)
+//   - thumbnailUrl: string (optional, valid URL or empty, <= 2048 chars)
+//   - poseBlobUrl: string (optional, valid URL / gs:// or empty, <= 2048 chars)
+//   - durationSec: number (required, 0..600)
+//   - trimStartSec: number (required, 0..durationSec)
+//   - trimEndSec: number (required, trimStartSec..durationSec+0.1, <= 600)
+//   - syncFrameSec: number (required, 0..600)
+//   - poseFrames: list (optional, <= 600 items; omitted or [] when offloaded to poseBlobUrl)
+//   - report: map (optional, <= 30 keys)
+//   - analysisStatus: string (optional, enum: pending|processing|ready|failed)
+//   - summaryScores: map (optional, <= 20 keys)
+//   - markups: list (required, <= 500 items)
+//   - breakdowns: list (required, <= 50 items; student cannot modify)
+//   - coachNotes: string (required, 0..5000 chars; student cannot modify)
+//   - createdAt: timestamp or ISO 8601 string (required, immutable)
+//   - reviewedByCoach: bool (required; student must set false on create and cannot modify)
+//
+// Collection: coaches/{coachId}/students/{studentId}/plans/{planId}
+// Document ID: 'workout' | 'nutrition' | 'progress'
+//   - workout:   { studentId, title, updatedAt, days[] }
+//   - nutrition: { studentId, updatedAt, targets{}, coachNotes?, meals[], dailyCheckoffs{} }
+//   - progress:  { studentId, baseline{}, metricHistory[], currentGoal{}, completedGoals[], updatedAt }
+//
+// Collection: coaches/{coachId}/students/{studentId}/updates/{updateId}
+// Document ID: updateId
+// Fields:
+//   - id: string (required, immutable, == updateId, 1..128 chars)
+//   - studentId: string (required, immutable, == studentId, 1..128 chars)
+//   - authorId: string (required, immutable, == request.auth.uid on create, 1..128 chars)
+//   - authorRole: string (required, immutable, enum: coach|student)
+//   - authorName: string (required, 1..120 chars)
+//   - message: string (required, 1..4000 chars)
+//   - category: string (required, enum: daily_note|video_breakdown|plan_update|milestone)
+//   - linkedVideoId: string (optional, 0..128 chars)
+//   - createdAt: timestamp or ISO 8601 string (required, immutable)
+//   - readByStudent: bool (required; student update limited to setting readByStudent == true)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Core Auth & Multi-Tenant Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verified coach custom claim matching tenant coachId
+    function isCoach(coachId) {
+      return isAuthenticated()
+        && request.auth.token.role == 'coach'
+        && request.auth.token.coachId == coachId;
+    }
+
+    // Newly registered coach before webhook/admin custom claims settle.
+    // Explicitly excludes users carrying a student claim.
+    function isBootstrappingCoach(coachId) {
+      return isOwner(coachId)
+        && (!('role' in request.auth.token) || request.auth.token.role == 'coach');
+    }
+
+    // Coach read/identity access for their own tenant
+    function isOwningCoach(coachId) {
+      return isCoach(coachId) || isBootstrappingCoach(coachId);
+    }
+
+    // Active subscription or founder gate read from server-controlled coach doc
+    function isCoachSubscriptionActive(coachId) {
+      return exists(/databases/$(database)/documents/coaches/$(coachId))
+        && (get(/databases/$(database)/documents/coaches/$(coachId)).data.isFounder == true
+            || get(/databases/$(database)/documents/coaches/$(coachId)).data.subscriptionStatus in ['active', 'trialing']);
+    }
+
+    // Active owning coach (verified custom claim + active/trialing or founder status)
+    function isActiveCoach(coachId) {
+      return isCoach(coachId) && isCoachSubscriptionActive(coachId);
+    }
+
+    // Any provisioned student belonging to coachId
+    function isStudentOfCoach(coachId) {
+      return isAuthenticated()
+        && request.auth.token.role == 'student'
+        && request.auth.token.coachId == coachId
+        && request.auth.token.studentId is string
+        && request.auth.token.studentId.size() > 0;
+    }
+
+    // Specific provisioned student belonging to coachId/studentId
+    function isStudent(coachId, studentId) {
+      return isStudentOfCoach(coachId)
+        && request.auth.token.studentId == studentId;
+    }
+
+    // Parent existence check to prevent orphaned subcollection writes
+    function studentExists(coachId, studentId) {
+      return exists(/databases/$(database)/documents/coaches/$(coachId)/students/$(studentId));
+    }
+
+    // ===============================================================
+    // Schema, Type & Constraint Helper Functions
+    // ===============================================================
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function uidUnchanged(field) {
+      return !(field in request.resource.data)
+        || request.resource.data[field] == request.auth.uid;
+    }
+
+    function uidNotModified(field) {
+      return !(field in request.resource.data)
+        || request.resource.data[field] == resource.data[field];
+    }
+
+    function isStringInRange(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalStringInRange(data, field, minLen, maxLen) {
+      return !(field in data)
+        || data[field] == null
+        || isStringInRange(data[field], minLen, maxLen);
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() >= 3
+        && email.size() <= 254
+        && email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isValidUrl(url) {
+      return url is string
+        && url.size() <= 2048
+        && (url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    function isValidMediaUrl(url) {
+      return url is string
+        && url.size() <= 2048
+        && (url == ''
+            || url.matches('^https://.*')
+            || url.matches('^http://.*')
+            || url.matches('^sample://.*'));
+    }
+
+    function isValidOptionalUrl(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || data[field] == ''
+        || isValidUrl(data[field]);
+    }
+
+    function isValidOptionalMediaUrl(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || isValidMediaUrl(data[field]);
+    }
+
+    function isValidOptionalPoseBlobUrl(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || data[field] == ''
+        || (data[field] is string
+            && data[field].size() <= 2048
+            && (data[field].matches('^https://.*')
+                || data[field].matches('^http://.*')
+                || data[field].matches('^gs://.*')));
+    }
+
+    function isValidDateKey(dateKey) {
+      return dateKey is string
+        && dateKey.size() == 10
+        && dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidTimestampOrIso(val) {
+      return val is timestamp
+        || (val is string
+            && val.size() >= 19
+            && val.size() <= 40
+            && val.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}.*Z?$'));
+    }
+
+    function isValidDateOrTimestamp(val) {
+      return isValidDateKey(val) || isValidTimestampOrIso(val);
+    }
+
+    function isValidList(val, maxSize) {
+      return val is list && val.size() <= maxSize;
+    }
+
+    function isValidMechanicMode(mode) {
+      return mode in ['hitting', 'pitching', 'catching'];
+    }
+
+    function isValidHandedness(hand) {
+      return hand in ['R', 'L'];
+    }
+
+    function isValidPowerTier(tier) {
+      return tier in ['green', 'yellow', 'orange', 'red'];
+    }
+
+    // Deep inspection for bounded FCM token list (max 10 tokens, each 1..512 chars)
+    function isValidTokenItem(tokens, idx) {
+      return tokens.size() <= idx || isStringInRange(tokens[idx], 1, 512);
+    }
+
+    function isValidFcmTokens(tokens) {
+      return isValidList(tokens, 10)
+        && isValidTokenItem(tokens, 0)
+        && isValidTokenItem(tokens, 1)
+        && isValidTokenItem(tokens, 2)
+        && isValidTokenItem(tokens, 3)
+        && isValidTokenItem(tokens, 4)
+        && isValidTokenItem(tokens, 5)
+        && isValidTokenItem(tokens, 6)
+        && isValidTokenItem(tokens, 7)
+        && isValidTokenItem(tokens, 8)
+        && isValidTokenItem(tokens, 9);
+    }
+
+    // Deep inspection for keyPoints list (max 20 items, sample bounds check on items)
+    function isValidKeyPointItem(points, idx) {
+      return points.size() <= idx || isStringInRange(points[idx], 1, 300);
+    }
+
+    function isValidKeyPoints(points) {
+      return isValidList(points, 20)
+        && isValidKeyPointItem(points, 0)
+        && isValidKeyPointItem(points, 1)
+        && isValidKeyPointItem(points, 2)
+        && isValidKeyPointItem(points, 3)
+        && isValidKeyPointItem(points, 4)
+        && isValidKeyPointItem(points, 5)
+        && isValidKeyPointItem(points, 6)
+        && isValidKeyPointItem(points, 7)
+        && isValidKeyPointItem(points, 8)
+        && isValidKeyPointItem(points, 9)
+        && isValidKeyPointItem(points, 10)
+        && isValidKeyPointItem(points, 11)
+        && isValidKeyPointItem(points, 12)
+        && isValidKeyPointItem(points, 13)
+        && isValidKeyPointItem(points, 14)
+        && isValidKeyPointItem(points, 15)
+        && isValidKeyPointItem(points, 16)
+        && isValidKeyPointItem(points, 17)
+        && isValidKeyPointItem(points, 18)
+        && isValidKeyPointItem(points, 19);
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidCoachProfile(data, coachId) {
+      let allowed = [
+        'coachId',
+        'ownerUid',
+        'email',
+        'displayName',
+        'academyName',
+        'subscriptionStatus',
+        'isFounder',
+        'stripeCustomerId',
+        'stripeSubscriptionId',
+        'defaultQuoteSendHour',
+        'timezone',
+        'createdAt',
+        'updatedAt'
+      ];
+      let required = [
+        'coachId',
+        'ownerUid',
+        'email',
+        'displayName',
+        'academyName',
+        'subscriptionStatus',
+        'isFounder',
+        'defaultQuoteSendHour',
+        'timezone',
+        'createdAt'
+      ];
+      return hasOnlyAllowedFields(data, allowed)
+        && hasRequiredFields(data, required)
+        && data.coachId == coachId
+        && isStringInRange(data.coachId, 1, 128)
+        && isStringInRange(data.ownerUid, 1, 128)
+        && isValidEmail(data.email)
+        && isStringInRange(data.displayName, 1, 120)
+        && isStringInRange(data.academyName, 1, 150)
+        && data.subscriptionStatus in ['active', 'trialing', 'past_due', 'canceled']
+        && data.isFounder is bool
+        && isOptionalStringInRange(data, 'stripeCustomerId', 0, 128)
+        && isOptionalStringInRange(data, 'stripeSubscriptionId', 0, 128)
+        && data.defaultQuoteSendHour is int
+        && data.defaultQuoteSendHour >= 0
+        && data.defaultQuoteSendHour <= 23
+        && isStringInRange(data.timezone, 1, 64)
+        && isValidTimestampOrIso(data.createdAt)
+        && (!('updatedAt' in data) || data.updatedAt == null || isValidTimestampOrIso(data.updatedAt));
+    }
+
+    function isValidDailyQuote(data, dateKey) {
+      let allowed = ['dateKey', 'text', 'author', 'customByCoach', 'updatedAt'];
+      return isValidDateKey(dateKey)
+        && hasOnlyAllowedFields(data, allowed)
+        && hasRequiredFields(data, allowed)
+        && data.dateKey == dateKey
+        && isStringInRange(data.text, 1, 1000)
+        && isStringInRange(data.author, 1, 120)
+        && data.customByCoach is bool
+        && isValidTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidBenchmarkMetrics(m) {
+      let keys = [
+        'peakRearLoadPct',
+        'contactFrontLoadPct',
+        'hipShoulderSeparationDeg',
+        'targetPowerScore'
+      ];
+      return m is map
+        && m.keys().hasOnly(keys)
+        && m.keys().hasAll(keys)
+        && m.peakRearLoadPct is number && m.peakRearLoadPct >= 0 && m.peakRearLoadPct <= 100
+        && m.contactFrontLoadPct is number && m.contactFrontLoadPct >= 0 && m.contactFrontLoadPct <= 100
+        && m.hipShoulderSeparationDeg is number && m.hipShoulderSeparationDeg >= 0 && m.hipShoulderSeparationDeg <= 180
+        && m.targetPowerScore is number && m.targetPowerScore >= 0 && m.targetPowerScore <= 100;
+    }
+
+    function isValidProReference(data, coachId, refId) {
+      let allowed = [
+        'id',
+        'coachId',
+        'name',
+        'subtitle',
+        'mode',
+        'handedness',
+        'isBuiltIn',
+        'videoUrl',
+        'poseBlobUrl',
+        'syncFrameSec',
+        'poseFrames',
+        'benchmarkMetrics',
+        'keyPoints'
+      ];
+      let required = [
+        'id',
+        'coachId',
+        'name',
+        'mode',
+        'handedness',
+        'syncFrameSec',
+        'benchmarkMetrics',
+        'keyPoints'
+      ];
+      return hasOnlyAllowedFields(data, allowed)
+        && hasRequiredFields(data, required)
+        && data.id == refId
+        && isStringInRange(data.id, 1, 128)
+        && data.coachId == coachId
+        && isStringInRange(data.coachId, 1, 128)
+        && isStringInRange(data.name, 1, 120)
+        && isOptionalStringInRange(data, 'subtitle', 0, 200)
+        && isValidMechanicMode(data.mode)
+        && isValidHandedness(data.handedness)
+        && (!('isBuiltIn' in data) || data.isBuiltIn == false)
+        && isValidOptionalMediaUrl(data, 'videoUrl')
+        && isValidOptionalPoseBlobUrl(data, 'poseBlobUrl')
+        && data.syncFrameSec is number && data.syncFrameSec >= 0 && data.syncFrameSec <= 600
+        && (!('poseFrames' in data) || data.poseFrames == null || isValidList(data.poseFrames, 600))
+        && isValidBenchmarkMetrics(data.benchmarkMetrics)
+        && isValidKeyPoints(data.keyPoints);
+    }
+
+    function isValidStudentProfile(data, coachId, studentId) {
+      let allowed = [
+        'id',
+        'coachId',
+        'userUid',
+        'email',
+        'name',
+        'photoUrl',
+        'age',
+        'gradYear',
+        'position',
+        'bats',
+        'throws',
+        'height',
+        'weightLbs',
+        'goals',
+        'prs',
+        'latestPowerScore',
+        'latestPowerTier',
+        'unreadUploads',
+        'pushEnabled',
+        'fcmTokens',
+        'timezone',
+        'lastQuoteSentDateKey',
+        'createdAt',
+        'updatedAt'
+      ];
+      let required = [
+        'id',
+        'coachId',
+        'userUid',
+        'email',
+        'name',
+        'age',
+        'gradYear',
+        'position',
+        'bats',
+        'throws',
+        'height',
+        'weightLbs',
+        'goals',
+        'latestPowerScore',
+        'latestPowerTier',
+        'unreadUploads',
+        'pushEnabled',
+        'fcmTokens',
+        'timezone',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, allowed)
+        && hasRequiredFields(data, required)
+        && data.id == studentId
+        && isStringInRange(data.id, 1, 128)
+        && data.coachId == coachId
+        && isStringInRange(data.coachId, 1, 128)
+        && isStringInRange(data.userUid, 1, 128)
+        && isValidEmail(data.email)
+        && isStringInRange(data.name, 1, 100)
+        && isValidOptionalUrl(data, 'photoUrl')
+        && data.age is int && data.age >= 5 && data.age <= 99
+        && data.gradYear is int && data.gradYear >= 1990 && data.gradYear <= 2050
+        && isStringInRange(data.position, 1, 60)
+        && isValidHandedness(data.bats)
+        && isValidHandedness(data.throws)
+        && isStringInRange(data.height, 0, 20)
+        && data.weightLbs is number && data.weightLbs >= 0 && data.weightLbs <= 500
+        && isStringInRange(data.goals, 0, 1000)
+        && (!('prs' in data) || data.prs == null || (data.prs is map && data.prs.size() <= 20))
+        && data.latestPowerScore is number && data.latestPowerScore >= 0 && data.latestPowerScore <= 100
+        && isValidPowerTier(data.latestPowerTier)
+        && data.unreadUploads is int && data.unreadUploads >= 0 && data.unreadUploads <= 10000
+        && data.pushEnabled is bool
+        && isValidFcmTokens(data.fcmTokens)
+        && isStringInRange(data.timezone, 1, 64)
+        && (!('lastQuoteSentDateKey' in data) || data.lastQuoteSentDateKey == null || isValidDateKey(data.lastQuoteSentDateKey))
+        && (!('createdAt' in data) || data.createdAt == null || isValidTimestampOrIso(data.createdAt))
+        && isValidTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidVideoClip(data, studentId, videoId) {
+      let allowed = [
+        'id',
+        'studentId',
+        'mode',
+        'title',
+        'source',
+        'handedness',
+        'cameraAngle',
+        'videoUrl',
+        'thumbnailUrl',
+        'poseBlobUrl',
+        'durationSec',
+        'trimStartSec',
+        'trimEndSec',
+        'syncFrameSec',
+        'poseFrames',
+        'report',
+        'analysisStatus',
+        'summaryScores',
+        'markups',
+        'breakdowns',
+        'coachNotes',
+        'createdAt',
+        'reviewedByCoach'
+      ];
+      let required = [
+        'id',
+        'studentId',
+        'mode',
+        'title',
+        'source',
+        'handedness',
+        'cameraAngle',
+        'videoUrl',
+        'durationSec',
+        'trimStartSec',
+        'trimEndSec',
+        'syncFrameSec',
+        'markups',
+        'breakdowns',
+        'coachNotes',
+        'createdAt',
+        'reviewedByCoach'
+      ];
+      return hasOnlyAllowedFields(data, allowed)
+        && hasRequiredFields(data, required)
+        && data.id == videoId
+        && isStringInRange(data.id, 1, 128)
+        && data.studentId == studentId
+        && isStringInRange(data.studentId, 1, 128)
+        && isValidMechanicMode(data.mode)
+        && isStringInRange(data.title, 1, 200)
+        && data.source in ['live_coach', 'student_upload', 'sample']
+        && isValidHandedness(data.handedness)
+        && data.cameraAngle in ['side', 'front', 'behind']
+        && isValidMediaUrl(data.videoUrl)
+        && isValidOptionalUrl(data, 'thumbnailUrl')
+        && isValidOptionalPoseBlobUrl(data, 'poseBlobUrl')
+        && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 600
+        && data.trimStartSec is number && data.trimStartSec >= 0 && data.trimStartSec <= data.durationSec
+        && data.trimEndSec is number && data.trimEndSec >= data.trimStartSec && float(data.trimEndSec) <= float(data.durationSec) + 0.1 && data.trimEndSec <= 600
+        && data.syncFrameSec is number && data.syncFrameSec >= 0 && data.syncFrameSec <= 600
+        && (!('poseFrames' in data) || data.poseFrames == null || isValidList(data.poseFrames, 600))
+        && (!('report' in data) || data.report == null || (data.report is map && data.report.size() <= 30))
+        && (!('analysisStatus' in data) || data.analysisStatus == null || data.analysisStatus in ['pending', 'processing', 'ready', 'failed'])
+        && (!('summaryScores' in data) || data.summaryScores == null || (data.summaryScores is map && data.summaryScores.size() <= 20))
+        && isValidList(data.markups, 500)
+        && isValidList(data.breakdowns, 50)
+        && isStringInRange(data.coachNotes, 0, 5000)
+        && isValidTimestampOrIso(data.createdAt)
+        && data.reviewedByCoach is bool;
+    }
+
+    function isValidWorkoutPlan(data, studentId) {
+      let allowed = ['studentId', 'title', 'updatedAt', 'days'];
+      return hasOnlyAllowedFields(data, allowed)
+        && hasRequiredFields(data, allowed)
+        && data.studentId == studentId
+        && isStringInRange(data.title, 1, 200)
+        && isValidTimestampOrIso(data.updatedAt)
+        && isValidList(data.days, 14);
+    }
+
+    function isValidNutritionTargets(t) {
+      let keys = ['calories', 'proteinG', 'carbsG', 'hydrationOz'];
+      return t is map
+        && t.keys().hasOnly(keys)
+        && t.keys().hasAll(keys)
+        && t.calories is number && t.calories >= 0 && t.calories <= 15000
+        && t.proteinG is number && t.proteinG >= 0 && t.proteinG <= 1000
+        && t.carbsG is number && t.carbsG >= 0 && t.carbsG <= 2000
+        && t.hydrationOz is number && t.hydrationOz >= 0 && t.hydrationOz <= 500;
+    }
+
+    function isValidNutritionPlan(data, studentId) {
+      let allowed = ['studentId', 'updatedAt', 'targets', 'coachNotes', 'meals', 'dailyCheckoffs'];
+      let required = ['studentId', 'updatedAt', 'targets', 'meals', 'dailyCheckoffs'];
+      return hasOnlyAllowedFields(data, allowed)
+        && hasRequiredFields(data, required)
+        && data.studentId == studentId
+        && isValidTimestampOrIso(data.updatedAt)
+        && isValidNutritionTargets(data.targets)
+        && isOptionalStringInRange(data, 'coachNotes', 0, 5000)
+        && isValidList(data.meals, 20)
+        && data.dailyCheckoffs is map && data.dailyCheckoffs.size() <= 400;
+    }
+
+    function isValidBaselineMetrics(b) {
+      let allowed = [
+        'maxMph',
+        'exitVelo',
+        'popTimeSec',
+        'quicknessScore',
+        'powerTransferScore',
+        'recordedAt'
+      ];
+      return b is map
+        && b.keys().hasOnly(allowed)
+        && ('recordedAt' in b)
+        && isValidDateOrTimestamp(b.recordedAt)
+        && (!('maxMph' in b) || b.maxMph == null || (b.maxMph is number && b.maxMph >= 0 && b.maxMph <= 130))
+        && (!('exitVelo' in b) || b.exitVelo == null || (b.exitVelo is number && b.exitVelo >= 0 && b.exitVelo <= 150))
+        && (!('popTimeSec' in b) || b.popTimeSec == null || (b.popTimeSec is number && b.popTimeSec >= 0 && b.popTimeSec <= 10))
+        && (!('quicknessScore' in b) || b.quicknessScore == null || (b.quicknessScore is number && b.quicknessScore >= 0 && b.quicknessScore <= 100))
+        && (!('powerTransferScore' in b) || b.powerTransferScore == null || (b.powerTransferScore is number && b.powerTransferScore >= 0 && b.powerTransferScore <= 100));
+    }
+
+    function isValidGoalTier(g) {
+      let allowed = ['id', 'tierNumber', 'title', 'targetSummary', 'thresholds', 'completedAt', 'baselineOffsets'];
+      let required = ['id', 'tierNumber', 'title', 'targetSummary', 'thresholds'];
+      return g is map
+        && g.keys().hasOnly(allowed)
+        && g.keys().hasAll(required)
+        && isStringInRange(g.id, 1, 128)
+        && g.tierNumber is int && g.tierNumber >= 1 && g.tierNumber <= 100
+        && isStringInRange(g.title, 1, 200)
+        && isStringInRange(g.targetSummary, 0, 500)
+        && isValidList(g.thresholds, 20)
+        && (!('completedAt' in g) || g.completedAt == null || isValidDateOrTimestamp(g.completedAt))
+        && (!('baselineOffsets' in g) || g.baselineOffsets == null || (g.baselineOffsets is map && g.baselineOffsets.size() <= 10));
+    }
+
+    function isValidProgressPlan(data, studentId) {
+      let allowed = [
+        'studentId',
+        'baseline',
+        'metricHistory',
+        'currentGoal',
+        'completedGoals',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, allowed)
+        && hasRequiredFields(data, allowed)
+        && data.studentId == studentId
+        && isValidBaselineMetrics(data.baseline)
+        && isValidList(data.metricHistory, 500)
+        && isValidGoalTier(data.currentGoal)
+        && isValidList(data.completedGoals, 100)
+        && isValidTimestampOrIso(data.updatedAt);
+    }
+
+    function isValidPlan(data, studentId, planId) {
+      return (planId == 'workout' && isValidWorkoutPlan(data, studentId))
+        || (planId == 'nutrition' && isValidNutritionPlan(data, studentId))
+        || (planId == 'progress' && isValidProgressPlan(data, studentId));
+    }
+
+    function isValidCoachUpdate(data, studentId, updateId) {
+      let allowed = [
+        'id',
+        'studentId',
+        'authorId',
+        'authorRole',
+        'authorName',
+        'message',
+        'category',
+        'linkedVideoId',
+        'createdAt',
+        'readByStudent'
+      ];
+      let required = [
+        'id',
+        'studentId',
+        'authorId',
+        'authorRole',
+        'authorName',
+        'message',
+        'category',
+        'createdAt',
+        'readByStudent'
+      ];
+      return hasOnlyAllowedFields(data, allowed)
+        && hasRequiredFields(data, required)
+        && data.id == updateId
+        && isStringInRange(data.id, 1, 128)
+        && data.studentId == studentId
+        && isStringInRange(data.studentId, 1, 128)
+        && isStringInRange(data.authorId, 1, 128)
+        && data.authorRole in ['coach', 'student']
+        && isStringInRange(data.authorName, 1, 120)
+        && isStringInRange(data.message, 1, 4000)
+        && data.category in ['daily_note', 'video_breakdown', 'plan_update', 'milestone']
+        && isOptionalStringInRange(data, 'linkedVideoId', 0, 128)
+        && isValidTimestampOrIso(data.createdAt)
+        && data.readByStudent is bool;
+    }
+
+    // ===============================================================
+    // Collection Rules: Multi-Tenant coaches/{coachId} Namespace
+    // ===============================================================
+
+    match /coaches/{coachId} {
+      // Owning coach (verified claim or bootstrapping owner) or any student of this coach
+      allow read: if isOwningCoach(coachId) || isStudentOfCoach(coachId);
+
+      // New coach profile bootstrap: strictly non-founder and past_due;
+      // email must match authenticated Firebase Auth token email to prevent founder-email bypass;
+      // paid/founder status is granted exclusively by server webhook / Admin SDK.
+      allow create: if isBootstrappingCoach(coachId)
+        && uidUnchanged('ownerUid')
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.auth.token.email is string
+        && request.resource.data.email is string
+        && request.resource.data.email.lower() == request.auth.token.email.lower()
+        && request.resource.data.isFounder == false
+        && request.resource.data.subscriptionStatus == 'past_due'
+        && !('stripeCustomerId' in request.resource.data)
+        && !('stripeSubscriptionId' in request.resource.data)
+        && isValidCoachProfile(request.resource.data, coachId);
+
+      // Owning coach may update non-billing profile settings; email/billing/founder/identity fields immutable.
+      allow update: if (isCoach(coachId)
+          || (isBootstrappingCoach(coachId) && resource.data.ownerUid == request.auth.uid))
+        && uidNotModified('ownerUid')
+        && areImmutableFieldsUnchanged([
+          'email',
+          'isFounder',
+          'subscriptionStatus',
+          'stripeCustomerId',
+          'stripeSubscriptionId',
+          'ownerUid',
+          'coachId',
+          'createdAt'
+        ])
+        && isValidCoachProfile(request.resource.data, coachId);
+
+      allow delete: if false;
+
+      // -------------------------------------------------------------
+      // Daily Motivational Quotes: coaches/{coachId}/dailyQuotes/{dateKey}
+      // -------------------------------------------------------------
+      match /dailyQuotes/{dateKey} {
+        allow read: if isOwningCoach(coachId) || isStudentOfCoach(coachId);
+
+        allow create, update: if isActiveCoach(coachId)
+          && isValidDailyQuote(request.resource.data, dateKey);
+
+        allow delete: if isActiveCoach(coachId);
+      }
+
+      // -------------------------------------------------------------
+      // Coach Pro Reference Library: coaches/{coachId}/proReferences/{refId}
+      // -------------------------------------------------------------
+      match /proReferences/{refId} {
+        allow read: if isOwningCoach(coachId) || isStudentOfCoach(coachId);
+
+        allow create: if isActiveCoach(coachId)
+          && isValidProReference(request.resource.data, coachId, refId);
+
+        allow update: if isActiveCoach(coachId)
+          && areImmutableFieldsUnchanged(['id', 'coachId'])
+          && isValidProReference(request.resource.data, coachId, refId);
+
+        allow delete: if isActiveCoach(coachId);
+      }
+
+      // -------------------------------------------------------------
+      // Students: coaches/{coachId}/students/{studentId}
+      // -------------------------------------------------------------
+      match /students/{studentId} {
+        allow read: if isOwningCoach(coachId) || isStudent(coachId, studentId);
+
+        // Provisioned and removed exclusively via Admin SDK Cloud Function (provisionStudentAccount)
+        allow create, delete: if false;
+
+        allow update: if isValidStudentProfile(request.resource.data, coachId, studentId)
+          && (
+            // Active owning coach: full profile management except immutable tenant/identity/server fields
+            (isActiveCoach(coachId)
+              && areImmutableFieldsUnchanged(['coachId', 'id', 'userUid', 'createdAt', 'lastQuoteSentDateKey']))
+            ||
+            // Specific student: safe self-service bio & morning push fields only
+            (isStudent(coachId, studentId)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'name',
+                'photoUrl',
+                'age',
+                'gradYear',
+                'position',
+                'bats',
+                'throws',
+                'height',
+                'weightLbs',
+                'goals',
+                'fcmTokens',
+                'pushEnabled',
+                'timezone',
+                'updatedAt'
+              ]))
+          );
+
+        // -----------------------------------------------------------
+        // Student Videos: coaches/{coachId}/students/{studentId}/videos/{videoId}
+        // -----------------------------------------------------------
+        match /videos/{videoId} {
+          allow read: if isOwningCoach(coachId) || isStudent(coachId, studentId);
+
+          allow create: if studentExists(coachId, studentId)
+            && isValidVideoClip(request.resource.data, studentId, videoId)
+            && (
+              isActiveCoach(coachId)
+              || (isStudent(coachId, studentId)
+                  && request.resource.data.source == 'student_upload'
+                  && request.resource.data.reviewedByCoach == false
+                  && request.resource.data.coachNotes == ''
+                  && request.resource.data.breakdowns.size() == 0)
+            );
+
+          allow update: if studentExists(coachId, studentId)
+            && isValidVideoClip(request.resource.data, studentId, videoId)
+            && areImmutableFieldsUnchanged(['id', 'studentId', 'createdAt', 'source'])
+            && (
+              isActiveCoach(coachId)
+              || (isStudent(coachId, studentId)
+                  && areImmutableFieldsUnchanged(['reviewedByCoach', 'coachNotes', 'breakdowns']))
+            );
+
+          allow delete: if isActiveCoach(coachId);
+        }
+
+        // -----------------------------------------------------------
+        // Student Plans: coaches/{coachId}/students/{studentId}/plans/{planId}
+        //   planId in ['workout', 'nutrition', 'progress']
+        // -----------------------------------------------------------
+        match /plans/{planId} {
+          allow read: if isOwningCoach(coachId) || isStudent(coachId, studentId);
+
+          // Plans are initialized by Admin SDK (provisionStudentAccount) or created only by active owning coach
+          allow create: if studentExists(coachId, studentId)
+            && isActiveCoach(coachId)
+            && isValidPlan(request.resource.data, studentId, planId);
+
+          allow update: if studentExists(coachId, studentId)
+            && isValidPlan(request.resource.data, studentId, planId)
+            && areImmutableFieldsUnchanged(['studentId'])
+            && (
+              isActiveCoach(coachId)
+              || (isStudent(coachId, studentId)
+                  && (
+                    (planId == 'workout' && areImmutableFieldsUnchanged(['title', 'studentId']))
+                    || (planId == 'nutrition'
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'dailyCheckoffs',
+                          'updatedAt'
+                        ]))
+                    || (planId == 'progress' && areImmutableFieldsUnchanged(['baseline', 'studentId']))
+                  ))
+            );
+
+          allow delete: if false;
+        }
+
+        // -----------------------------------------------------------
+        // Student Updates Feed: coaches/{coachId}/students/{studentId}/updates/{updateId}
+        // -----------------------------------------------------------
+        match /updates/{updateId} {
+          allow read: if isOwningCoach(coachId) || isStudent(coachId, studentId);
+
+          allow create: if studentExists(coachId, studentId)
+            && isValidCoachUpdate(request.resource.data, studentId, updateId)
+            && uidUnchanged('authorId')
+            && request.resource.data.authorId == request.auth.uid
+            && (
+              (isActiveCoach(coachId) && request.resource.data.authorRole == 'coach')
+              || (isStudent(coachId, studentId)
+                  && request.resource.data.authorRole == 'student'
+                  && request.resource.data.category in ['daily_note', 'milestone'])
+            );
+
+          allow update: if studentExists(coachId, studentId)
+            && isValidCoachUpdate(request.resource.data, studentId, updateId)
+            && uidNotModified('authorId')
+            && areImmutableFieldsUnchanged(['id', 'studentId', 'authorId', 'authorRole', 'createdAt'])
+            && (
+              isActiveCoach(coachId)
+              || (isStudent(coachId, studentId)
+                  && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readByStudent'])
+                  && request.resource.data.readByStudent == true)
+            );
+
+          allow delete: if isActiveCoach(coachId);
+        }
+      }
+    }
+
+    // ===============================================================
+    // Default Deny Everything Else
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
