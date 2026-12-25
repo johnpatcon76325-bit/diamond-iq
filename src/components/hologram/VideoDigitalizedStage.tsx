@@ -314,8 +314,8 @@ export const VideoDigitalizedStage: React.FC<VideoDigitalizedStageProps> = ({
       const fallbackCanvas = fallbackMaskCanvasRef.current;
 
       if (videoReady && vid && sampleCanvas && holoCanvas && fallbackCanvas && lms && lms.length >= 29) {
-        const sw = 320;
-        const sh = Math.max(120, Math.round((sw * vh) / Math.max(1, vw)));
+        const sw = 480;
+        const sh = Math.max(160, Math.round((sw * vh) / Math.max(1, vw)));
         if (sampleCanvas.width !== sw || sampleCanvas.height !== sh) {
           sampleCanvas.width = sw;
           sampleCanvas.height = sh;

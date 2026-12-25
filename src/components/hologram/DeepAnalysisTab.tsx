@@ -1,12 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, AlertTriangle, Box, Eye, ScanLine, UserCheck } from 'lucide-react';
+import { Activity, AlertTriangle, Box, Eye, ScanLine } from 'lucide-react';
 import type { MarkupStroke, VideoClip } from '../../types/domain';
 import { evaluateMechanics } from '../../biomechanics/evaluators';
 import { BottomControlDock } from '../video/BottomControlDock';
 import { SPenCanvas } from '../video/SPenCanvas';
 import { HologramScene, type HologramCameraPreset } from './HologramScene';
 import { VideoDigitalizedStage } from './VideoDigitalizedStage';
-import { DeepAnalysisHumanStage } from './DeepAnalysisHumanStage';
 import {
   HoloCornerFrame,
   HoloRadarGauge,
@@ -52,8 +51,8 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
   onSwitchToVideo,
 }) => {
   const isRealVideo = Boolean(resolvedVideoUrl && !resolvedVideoUrl.startsWith('sample://'));
-  const [renderMode, setRenderMode] = useState<'holo-human' | 'digitalized-video' | '3d-hologram'>(
-    isRealVideo ? 'digitalized-video' : 'holo-human'
+  const [renderMode, setRenderMode] = useState<'digitalized-video' | '3d-hologram'>(
+    isRealVideo ? 'digitalized-video' : '3d-hologram'
   );
   const [cameraPreset, setCameraPreset] = useState<HologramCameraPreset>('threeQuarter');
   // 0 = pure dark-void glowing hologram (exact reference style), up to 0.55 = subtle X-Ray video backdrop
@@ -62,7 +61,7 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
   timeRef.current = currentTimeSec;
 
   useEffect(() => {
-    setRenderMode(isRealVideo ? 'digitalized-video' : 'holo-human');
+    setRenderMode(isRealVideo ? 'digitalized-video' : '3d-hologram');
   }, [video?.id, isRealVideo]);
 
   // Drive live hologram playback clock directly inside Deep Analysis when Play is active
@@ -314,18 +313,6 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
               )}
               <button
                 type="button"
-                onClick={() => setRenderMode('holo-human')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-mono font-bold transition ${
-                  renderMode === 'holo-human'
-                    ? 'bg-cyan-400 text-slate-950 shadow-[0_0_12px_rgba(56,246,255,0.65)]'
-                    : 'text-cyan-200 hover:text-white'
-                }`}
-              >
-                <UserCheck className="w-3.5 h-3.5" />
-                Holo Human
-              </button>
-              <button
-                type="button"
                 onClick={() => setRenderMode('3d-hologram')}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-mono font-bold transition ${
                   renderMode === '3d-hologram'
@@ -334,7 +321,7 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
                 }`}
               >
                 <Box className="w-3.5 h-3.5" />
-                3D Orbit
+                3D Holo Athlete
               </button>
 
               {renderMode === '3d-hologram' && (
@@ -391,15 +378,6 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
                   handedness={video.handedness}
                   backdropBlend={backdropBlend}
                 />
-              ) : renderMode === 'holo-human' ? (
-                <DeepAnalysisHumanStage
-                  frame={activeFrame}
-                  report={report}
-                  mode={video.mode}
-                  handedness={video.handedness}
-                  activeWeight={activeWeight}
-                  activeJointTiers={activeJointTiers}
-                />
               ) : (
                 <HologramScene
                   frame={activeFrame}
@@ -430,10 +408,8 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
             <div className="bg-[#020917] border-t border-cyan-400/25 px-3.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-cyan-200/80">
               <span>
                 {renderMode === 'digitalized-video'
-                  ? '1:1 SILHOUETTE HOLOGRAM · REAL VIDEO MIMIC'
-                  : renderMode === 'holo-human'
-                    ? 'VOLUMETRIC HOLO ATHLETE · LIVE POSE RIG'
-                    : '3D METRIC HOLOGRAM · DRAG TO ORBIT 360°'}
+                  ? '1:1 HD SILHOUETTE HOLOGRAM · REAL VIDEO MIMIC'
+                  : 'SCULPTED 3D RIGGED ATHLETE · DRAG TO ORBIT 360°'}
               </span>
               <div className="flex items-center gap-3">
                 {renderMode === 'digitalized-video' && (
