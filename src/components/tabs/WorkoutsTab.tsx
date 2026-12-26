@@ -1,20 +1,37 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Calendar,
   CheckCircle2,
   Circle,
+  Compass,
   Dumbbell,
   Edit3,
+  Eye,
+  Flame,
   Layers,
   Library,
+  Moon,
   Plus,
   Search,
   Sparkles,
   Trash2,
+  Trees,
+  Zap,
 } from 'lucide-react';
-import type { WorkoutDay, WorkoutExercise, WorkoutPlan } from '../../types/domain';
+import type {
+  TrainingMethodology,
+  WeekdayKey,
+  WorkoutCategory,
+  WorkoutDay,
+  WorkoutDayTheme,
+  WorkoutExercise,
+  WorkoutPlan,
+} from '../../types/domain';
 import { formatLocalDateKey } from '../../data/quoteBank';
 import {
+  buildDefaultSevenDaySchedule,
   libraryExerciseToPlanExercise,
+  WEEKDAY_ORDER,
   WORKOUT_LIBRARY,
   WORKOUT_TEMPLATES,
   type LibraryExerciseItem,
@@ -28,27 +45,133 @@ interface WorkoutsTabProps {
   onSavePlan: (plan: WorkoutPlan) => Promise<void>;
 }
 
-const CAT_BADGE: Record<WorkoutExercise['category'], string> = {
-  strength: 'bg-cyan-500/20 text-cyan-200',
-  quickness: 'bg-amber-500/20 text-amber-200',
-  arm_care: 'bg-emerald-500/20 text-emerald-200',
-  mobility: 'bg-purple-500/20 text-purple-200',
+const CAT_BADGE: Record<WorkoutCategory, { cls: string; label: string }> = {
+  strength: { cls: 'bg-cyan-500/20 text-cyan-200', label: 'Strength' },
+  quickness: { cls: 'bg-amber-500/20 text-amber-200', label: 'Quickness' },
+  vision_reflex: { cls: 'bg-violet-500/25 text-violet-200', label: 'Eye & Reflex' },
+  nature_recovery: { cls: 'bg-emerald-500/25 text-emerald-200', label: 'Nature & Reset' },
+  arm_care: { cls: 'bg-sky-500/20 text-sky-200', label: 'Arm Care' },
+  mobility: { cls: 'bg-teal-500/20 text-teal-200', label: 'Mobility' },
+};
+
+const METHODOLOGY_BADGE: Record<TrainingMethodology, string> = {
+  American: 'bg-blue-500/20 text-blue-200 border-blue-400/35',
+  Russian: 'bg-rose-500/20 text-rose-200 border-rose-400/35',
+  Japanese: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/35',
+  Turkish: 'bg-orange-500/20 text-orange-200 border-orange-400/35',
+  'Vision/Reflex': 'bg-violet-500/25 text-violet-200 border-violet-400/40',
+  'Nature/Recovery': 'bg-emerald-500/25 text-emerald-200 border-emerald-400/40',
+  Custom: 'bg-slate-700/60 text-slate-200 border-slate-600',
+};
+
+const METHODOLOGIES: TrainingMethodology[] = [
+  'American',
+  'Russian',
+  'Japanese',
+  'Turkish',
+  'Vision/Reflex',
+  'Nature/Recovery',
+  'Custom',
+];
+
+const DAY_THEMES: Record<
+  WorkoutDayTheme,
+  {
+    label: string;
+    cardActive: string;
+    cardIdle: string;
+    iconColor: string;
+    Icon: React.ComponentType<{ className?: string }>;
+  }
+> = {
+  strength: {
+    label: 'American Strength',
+    cardActive: 'bg-cyan-500/20 border-cyan-400 shadow-[0_0_16px_rgba(34,211,238,0.22)]',
+    cardIdle: 'bg-slate-900/80 border-slate-800 hover:border-cyan-400/45',
+    iconColor: 'text-cyan-300',
+    Icon: Dumbbell,
+  },
+  explosive: {
+    label: 'Russian Explosive',
+    cardActive: 'bg-rose-500/20 border-rose-400 shadow-[0_0_16px_rgba(244,63,94,0.22)]',
+    cardIdle: 'bg-slate-900/80 border-slate-800 hover:border-rose-400/45',
+    iconColor: 'text-rose-300',
+    Icon: Zap,
+  },
+  vision_reflex: {
+    label: 'Eye & Reflex',
+    cardActive: 'bg-violet-500/22 border-violet-400 shadow-[0_0_16px_rgba(167,139,250,0.25)]',
+    cardIdle: 'bg-slate-900/80 border-slate-800 hover:border-violet-400/50',
+    iconColor: 'text-violet-300',
+    Icon: Eye,
+  },
+  global_flow: {
+    label: 'Japanese & Turkish',
+    cardActive: 'bg-orange-500/20 border-orange-400 shadow-[0_0_16px_rgba(251,146,60,0.22)]',
+    cardIdle: 'bg-slate-900/80 border-slate-800 hover:border-orange-400/45',
+    iconColor: 'text-orange-300',
+    Icon: Compass,
+  },
+  nature: {
+    label: 'Walk Through Nature',
+    cardActive: 'bg-emerald-500/22 border-emerald-400 shadow-[0_0_16px_rgba(52,211,153,0.25)]',
+    cardIdle: 'bg-slate-900/80 border-slate-800 hover:border-emerald-400/50',
+    iconColor: 'text-emerald-300',
+    Icon: Trees,
+  },
+  game_speed: {
+    label: 'Game Speed',
+    cardActive: 'bg-amber-500/20 border-amber-400 shadow-[0_0_16px_rgba(251,191,36,0.22)]',
+    cardIdle: 'bg-slate-900/80 border-slate-800 hover:border-amber-400/45',
+    iconColor: 'text-amber-300',
+    Icon: Flame,
+  },
+  recovery: {
+    label: 'Rest & Mind',
+    cardActive: 'bg-indigo-500/20 border-indigo-400 shadow-[0_0_16px_rgba(129,140,248,0.22)]',
+    cardIdle: 'bg-slate-900/80 border-slate-800 hover:border-indigo-400/45',
+    iconColor: 'text-indigo-300',
+    Icon: Moon,
+  },
 };
 
 const FOCUS_TAGS: ('All' | WorkoutFocusTag)[] = [
   'All',
-  'Lower-Half Power',
-  'Rotational Core',
-  'Upper & Pressing',
-  'Arm Care & Velo',
-  'Bat Speed & Grip',
-  'Catching Quickness',
-  'Speed & Agility',
-  'Mobility & Recovery',
+  'Eye & Reflex',
+  'Nature & Recovery',
+  'Japanese Theory',
+  'Turkish Theory',
+  'Russian Theory',
+  'American Strength',
+  'Arm Care & Catching',
 ];
+
+function getTodayWeekdayKey(): WeekdayKey {
+  const jsDay = new Date().getDay(); // 0=Sun..6=Sat
+  const map: WeekdayKey[] = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+  return map[jsDay] ?? 'mon';
+}
+
+function inferDayTheme(day: WorkoutDay): WorkoutDayTheme {
+  if (day.theme && DAY_THEMES[day.theme]) return day.theme;
+  const hay = `${day.dayLabel} ${day.focus}`.toLowerCase();
+  if (hay.includes('nature') || hay.includes('walk') || day.weekday === 'fri') return 'nature';
+  if (hay.includes('eye') || hay.includes('reflex') || hay.includes('vision') || day.weekday === 'wed') {
+    return 'vision_reflex';
+  }
+  if (hay.includes('japanese') || hay.includes('turkish') || day.weekday === 'thu') return 'global_flow';
+  if (hay.includes('russian') || hay.includes('explosive') || day.weekday === 'tue') return 'explosive';
+  if (hay.includes('game') || hay.includes('speed') || day.weekday === 'sat') return 'game_speed';
+  if (hay.includes('rest') || hay.includes('recovery') || day.weekday === 'sun') return 'recovery';
+  return 'strength';
+}
 
 export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSavePlan }) => {
   const today = formatLocalDateKey();
+  const todayWeekday = getTodayWeekdayKey();
+
+  // Calendar day filter ('all' shows full Monday-Sunday week, or click any weekday card to focus on that day)
+  const [selectedDayId, setSelectedDayId] = useState<'all' | string>('all');
 
   // Coach click-to-build library & templates state
   const [showLibrary, setShowLibrary] = useState(false);
@@ -58,31 +181,56 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
   const [targetDayId, setTargetDayId] = useState<string>(plan.days[0]?.id ?? '');
   const [justAddedNotice, setJustAddedNotice] = useState<string | null>(null);
 
-  // Plan title & day editing
+  // Plan title & day header editing
   const [editingTitle, setEditingTitle] = useState(false);
   const [planTitleDraft, setPlanTitleDraft] = useState(plan.title);
   const [editingDayId, setEditingDayId] = useState<string | null>(null);
   const [dayLabelDraft, setDayLabelDraft] = useState('');
   const [dayFocusDraft, setDayFocusDraft] = useState('');
+  const [dayThemeDraft, setDayThemeDraft] = useState<WorkoutDayTheme>('strength');
+  const [dayNoteDraft, setDayNoteDraft] = useState('');
 
-  // Custom exercise creation / inline edit
+  // Custom exercise creation
   const [addingDayId, setAddingDayId] = useState<string | null>(null);
   const [exName, setExName] = useState('');
-  const [exCat, setExCat] = useState<WorkoutExercise['category']>('strength');
+  const [exCat, setExCat] = useState<WorkoutCategory>('strength');
+  const [exMethod, setExMethod] = useState<TrainingMethodology>('American');
   const [exSets, setExSets] = useState('3');
   const [exReps, setExReps] = useState('8');
   const [exLoad, setExLoad] = useState('');
   const [exCue, setExCue] = useState('');
 
+  // Inline exercise editing
   const [editingExKey, setEditingExKey] = useState<string | null>(null);
+  const [editExName, setEditExName] = useState('');
+  const [editExCat, setEditExCat] = useState<WorkoutCategory>('strength');
+  const [editExMethod, setEditExMethod] = useState<TrainingMethodology>('American');
   const [editExSets, setEditExSets] = useState('3');
   const [editExReps, setEditExReps] = useState('8');
   const [editExLoad, setEditExLoad] = useState('');
   const [editExCue, setEditExCue] = useState('');
 
-  const effectiveTargetDayId = plan.days.some((d) => d.id === targetDayId)
+  // Sort days cleanly Mon -> Sun when weekday keys are present
+  const orderedDays = useMemo(() => {
+    const orderIdx = (d: WorkoutDay, fallback: number) => {
+      if (!d.weekday) return 100 + fallback;
+      const idx = WEEKDAY_ORDER.findIndex((w) => w.key === d.weekday);
+      return idx >= 0 ? idx : 100 + fallback;
+    };
+    return [...plan.days]
+      .map((d, i) => ({ d, o: orderIdx(d, i) }))
+      .sort((a, b) => a.o - b.o)
+      .map((x) => x.d);
+  }, [plan.days]);
+
+  const effectiveTargetDayId = orderedDays.some((d) => d.id === targetDayId)
     ? targetDayId
-    : (plan.days[0]?.id ?? '');
+    : (orderedDays[0]?.id ?? '');
+
+  const visibleDays =
+    selectedDayId === 'all'
+      ? orderedDays
+      : orderedDays.filter((d) => d.id === selectedDayId);
 
   const filteredLibrary = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -92,6 +240,7 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
       return (
         item.name.toLowerCase().includes(q) ||
         item.focusTag.toLowerCase().includes(q) ||
+        item.methodology.toLowerCase().includes(q) ||
         item.cue.toLowerCase().includes(q)
       );
     });
@@ -99,7 +248,7 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
 
   const flashNotice = (msg: string) => {
     setJustAddedNotice(msg);
-    setTimeout(() => setJustAddedNotice(null), 2200);
+    setTimeout(() => setJustAddedNotice(null), 2400);
   };
 
   const toggleExerciseToday = async (dayId: string, exerciseId: string) => {
@@ -129,14 +278,9 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
     const newEx = libraryExerciseToPlanExercise(item);
     let nextDays: WorkoutDay[];
     if (plan.days.length === 0) {
-      const createdDay: WorkoutDay = {
-        id: `day-${Date.now()}`,
-        dayLabel: 'Day 1 — Tailored Focus',
-        focus: item.focusTag,
-        exercises: [newEx],
-      };
-      nextDays = [createdDay];
-      setTargetDayId(createdDay.id);
+      nextDays = buildDefaultSevenDaySchedule();
+      nextDays[0].exercises.push(newEx);
+      setTargetDayId(nextDays[0].id);
     } else {
       const destId = effectiveTargetDayId || plan.days[0].id;
       nextDays = plan.days.map((d) =>
@@ -144,29 +288,33 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
       );
     }
     await onSavePlan({ ...plan, days: nextDays });
-    flashNotice(`Added "${item.name}"`);
+    const destLabel = orderedDays.find((d) => d.id === effectiveTargetDayId)?.dayLabel ?? 'Schedule';
+    flashNotice(`Added "${item.name}" → ${destLabel}`);
   };
 
-  const handleApplyTemplate = async (tpl: WorkoutTemplatePreset, replaceExisting: boolean) => {
+  const handleApplyTemplate = async (tpl: WorkoutTemplatePreset) => {
     const stampedDays: WorkoutDay[] = tpl.days.map((d, idx) => ({
-      id: `day-${Date.now()}-${idx}`,
+      id: `wk-${d.weekday ?? idx}-${Date.now()}`,
+      weekday: d.weekday,
       dayLabel: d.dayLabel,
       focus: d.focus,
+      theme: d.theme,
+      coachNote: d.coachNote,
       exercises: d.exercises.map((ex, eIdx) => ({
         ...ex,
         id: `ex-${Date.now()}-${idx}-${eIdx}`,
         completedDates: [],
       })),
     }));
-    const nextPlan: WorkoutPlan = {
+    await onSavePlan({
       ...plan,
-      title: replaceExisting ? tpl.title : plan.title,
-      days: replaceExisting ? stampedDays : [...plan.days, ...stampedDays],
-    };
-    await onSavePlan(nextPlan);
+      title: tpl.title,
+      days: stampedDays,
+    });
     if (stampedDays[0]) setTargetDayId(stampedDays[0].id);
+    setSelectedDayId('all');
     setShowTemplates(false);
-    flashNotice(replaceExisting ? `Loaded "${tpl.title}"` : `Appended "${tpl.title}"`);
+    flashNotice(`Loaded 7-day schedule: "${tpl.title}"`);
   };
 
   const handleSaveTitle = async (e: React.FormEvent) => {
@@ -183,17 +331,17 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
       id: `ex-${Date.now()}`,
       name: exName.trim(),
       category: exCat,
-      sets: Number(exSets) || 3,
-      reps: exReps.trim() || '8',
+      methodology: exMethod,
+      sets: Number(exSets) || 1,
+      reps: exReps.trim() || '10',
       loadNote: exLoad.trim() || 'Coach prescribed',
-      cue: exCue.trim() || 'Explosive intent, clean posture.',
+      cue: exCue.trim() || 'Intentional execution & clean rhythm.',
       completedDates: [],
     };
-    const updated: WorkoutPlan = {
+    await onSavePlan({
       ...plan,
       days: plan.days.map((d) => (d.id === dayId ? { ...d, exercises: [...d.exercises, newEx] } : d)),
-    };
-    await onSavePlan(updated);
+    });
     setExName('');
     setExLoad('');
     setExCue('');
@@ -202,6 +350,9 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
 
   const startEditExercise = (dayId: string, ex: WorkoutExercise) => {
     setEditingExKey(`${dayId}:${ex.id}`);
+    setEditExName(ex.name);
+    setEditExCat(ex.category);
+    setEditExMethod(ex.methodology ?? 'Custom');
     setEditExSets(String(ex.sets));
     setEditExReps(ex.reps);
     setEditExLoad(ex.loadNote);
@@ -222,6 +373,9 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
                   ? ex
                   : {
                       ...ex,
+                      name: editExName.trim() || ex.name,
+                      category: editExCat,
+                      methodology: editExMethod,
                       sets: Number(editExSets) || ex.sets,
                       reps: editExReps.trim() || ex.reps,
                       loadNote: editExLoad.trim(),
@@ -243,24 +397,12 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
     });
   };
 
-  const handleAddDay = async () => {
-    const created: WorkoutDay = {
-      id: `day-${Date.now()}`,
-      dayLabel: `Day ${plan.days.length + 1} — Custom Block`,
-      focus: 'Strength & Rotational Power',
-      exercises: [],
-    };
-    await onSavePlan({
-      ...plan,
-      days: [...plan.days, created],
-    });
-    setTargetDayId(created.id);
-  };
-
   const startEditDay = (day: WorkoutDay) => {
     setEditingDayId(day.id);
     setDayLabelDraft(day.dayLabel);
     setDayFocusDraft(day.focus);
+    setDayThemeDraft(inferDayTheme(day));
+    setDayNoteDraft(day.coachNote ?? '');
   };
 
   const handleSaveDayHeader = async (e: React.FormEvent, dayId: string) => {
@@ -273,6 +415,8 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
               ...d,
               dayLabel: dayLabelDraft.trim() || d.dayLabel,
               focus: dayFocusDraft.trim() || d.focus,
+              theme: dayThemeDraft,
+              coachNote: dayNoteDraft.trim(),
             }
           : d
       ),
@@ -280,16 +424,9 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
     setEditingDayId(null);
   };
 
-  const handleRemoveDay = async (dayId: string) => {
-    await onSavePlan({
-      ...plan,
-      days: plan.days.filter((d) => d.id !== dayId),
-    });
-  };
-
   return (
-    <div className="space-y-5">
-      {/* Header & Coach Click-to-Build Controls */}
+    <div className="space-y-4">
+      {/* Header & Coach Global Library / Templates Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           {editingTitle && isCoach ? (
@@ -309,7 +446,7 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
             </form>
           ) : (
             <h2 className="text-xl font-bold text-white flex items-center gap-2">
-              <Dumbbell className="w-5 h-5 text-cyan-400" />
+              <Calendar className="w-5 h-5 text-cyan-400" />
               <span>{plan.title}</span>
               {isCoach && (
                 <button
@@ -327,7 +464,7 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
             </h2>
           )}
           <p className="text-xs text-slate-400">
-            Checking off Strength & Quickness exercises automatically fills your Progress milestone pie chart!
+            7-Day Weekly Calendar blending American, Russian, Japanese & Turkish training theories + Wednesday Eye/Reflex & Friday Nature Walk.
           </p>
         </div>
 
@@ -349,7 +486,7 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
               }`}
             >
               <Library className="w-4 h-4" />
-              Click-to-Build Library
+              Global Theory Library
             </button>
             <button
               type="button"
@@ -364,89 +501,145 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
               }`}
             >
               <Layers className="w-4 h-4" />
-              Goal Templates
-            </button>
-            <button
-              type="button"
-              onClick={handleAddDay}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 text-xs font-bold text-cyan-200"
-            >
-              <Plus className="w-4 h-4" />
-              Add Day
+              7-Day Templates
             </button>
           </div>
         )}
       </div>
 
-      {/* Coach 1-Click Starter Templates Drawer */}
+      {/* 7-Day Interactive Weekly Calendar Strip (Mon → Sun) */}
+      <div className="hud-panel rounded-2xl p-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
+            <Calendar className="w-3.5 h-3.5" />
+            Weekly Calendar Schedule (Mon – Sun)
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSelectedDayId('all')}
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-bold border transition ${
+                selectedDayId === 'all'
+                  ? 'bg-cyan-400 text-slate-950 border-cyan-300'
+                  : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+              }`}
+            >
+              All 7 Days
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+          {orderedDays.map((day) => {
+            const themeKey = inferDayTheme(day);
+            const theme = DAY_THEMES[themeKey];
+            const Icon = theme.Icon;
+            const isSelected = selectedDayId === day.id;
+            const isToday = day.weekday === todayWeekday;
+            const doneCount = day.exercises.filter((ex) => ex.completedDates.includes(today)).length;
+            const totalCount = day.exercises.length;
+            const shortCode = day.weekday
+              ? day.weekday.toUpperCase()
+              : day.dayLabel.slice(0, 3).toUpperCase();
+
+            return (
+              <button
+                key={day.id}
+                type="button"
+                onClick={() => {
+                  setSelectedDayId((prev) => (prev === day.id ? 'all' : day.id));
+                  setTargetDayId(day.id);
+                }}
+                className={`rounded-xl border p-2.5 text-left transition flex flex-col justify-between gap-2 ${
+                  isSelected ? theme.cardActive : theme.cardIdle
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-xs font-black tracking-wider text-white">{shortCode}</span>
+                  <div className="flex items-center gap-1">
+                    {isToday && (
+                      <span className="rounded bg-cyan-400/25 border border-cyan-400/50 px-1 py-0.5 text-[9px] font-extrabold text-cyan-200">
+                        TODAY
+                      </span>
+                    )}
+                    <Icon className={`w-3.5 h-3.5 ${theme.iconColor}`} />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-[11px] font-bold text-slate-100 leading-tight line-clamp-2">
+                    {day.focus}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 pt-1 border-t border-slate-800/80">
+                  <span>{totalCount} drills</span>
+                  <span className={doneCount === totalCount && totalCount > 0 ? 'text-emerald-300 font-bold' : ''}>
+                    {doneCount}/{totalCount}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Coach 1-Click 7-Day Templates Drawer */}
       {isCoach && showTemplates && (
         <div className="hud-panel rounded-2xl p-4 space-y-3 border-amber-400/35">
           <div className="flex items-center justify-between">
             <div className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
               <Sparkles className="w-4 h-4" />
-              1-Click Goal-Driven Baseball Templates
+              1-Click 7-Day Global Hybrid Templates
             </div>
-            <span className="text-[11px] text-slate-400">Append a block or replace the whole plan</span>
+            <span className="text-[11px] text-slate-400">Load a full Monday–Sunday base, then customize any drill</span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             {WORKOUT_TEMPLATES.map((tpl) => (
-              <div key={tpl.id} className="rounded-xl bg-slate-950/90 border border-slate-800 p-3.5 space-y-2.5">
+              <div key={tpl.id} className="rounded-xl bg-slate-950/90 border border-slate-800 p-3.5 flex flex-col justify-between gap-2.5">
                 <div>
                   <h4 className="text-sm font-bold text-white">{tpl.title}</h4>
-                  <p className="text-[11px] text-slate-400 mt-0.5">{tpl.subtitle}</p>
+                  <p className="text-[11px] text-slate-400 mt-1 leading-snug">{tpl.subtitle}</p>
                 </div>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleApplyTemplate(tpl, false)}
-                    className="flex-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 py-1.5 text-[11px] font-bold text-cyan-200"
-                  >
-                    + Append Days
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleApplyTemplate(tpl, true)}
-                    className="flex-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 py-1.5 text-[11px] font-bold text-amber-200"
-                  >
-                    Replace Plan
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => handleApplyTemplate(tpl)}
+                  className="w-full rounded-lg bg-amber-500/20 hover:bg-amber-400 hover:text-slate-950 border border-amber-400/40 py-1.5 text-xs font-bold text-amber-200 transition"
+                >
+                  Load 7-Day Schedule
+                </button>
               </div>
             ))}
           </div>
         </div>
       )}
 
-      {/* Coach Click-to-Build Exercise Library Drawer */}
+      {/* Coach Global Methodology Click-to-Build Exercise Library */}
       {isCoach && showLibrary && (
         <div className="hud-panel rounded-2xl p-4 space-y-3 border-cyan-400/40">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-bold text-cyan-200 flex items-center gap-1.5">
                 <Library className="w-4 h-4 text-cyan-400" />
-                Click-to-Build Exercise Catalog (Tailor by Student Need)
+                Global Methodology & Specialty Drill Catalog
               </h3>
               <p className="text-[11px] text-slate-400">
-                Filter by focus area and click <strong>+ Add</strong> to drop exercises directly into the selected training day.
+                Mix Japanese, Turkish, Russian, American Strength, Wednesday Eye & Reflex, and Friday Nature drills into any day of the week.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <label className="text-[11px] text-slate-300 font-semibold flex items-center gap-1.5">
-                <span>Add to:</span>
+                <span>Drop into:</span>
                 <select
                   value={effectiveTargetDayId}
                   onChange={(e) => setTargetDayId(e.target.value)}
                   className="rounded-lg bg-slate-950 border border-cyan-500/35 px-2.5 py-1.5 text-xs text-cyan-100"
                 >
-                  {plan.days.length === 0 ? (
-                    <option value="">Auto-create Day 1</option>
-                  ) : (
-                    plan.days.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.dayLabel}
-                      </option>
-                    ))
-                  )}
+                  {orderedDays.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.dayLabel} — {d.focus}
+                    </option>
+                  ))}
                 </select>
               </label>
               <div className="relative">
@@ -455,14 +648,13 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search lifts or drills..."
-                  className="rounded-lg bg-slate-950 border border-slate-700 pl-8 pr-3 py-1.5 text-xs text-white w-48"
+                  placeholder="Search ping-pong, Turkish, squat..."
+                  className="rounded-lg bg-slate-950 border border-slate-700 pl-8 pr-3 py-1.5 text-xs text-white w-56"
                 />
               </div>
             </div>
           </div>
 
-          {/* Focus Filter Pills */}
           <div className="flex flex-wrap gap-1.5">
             {FOCUS_TAGS.map((tag) => (
               <button
@@ -480,294 +672,409 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
             ))}
           </div>
 
-          {/* Clickable Exercise Cards */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto pr-1">
-            {filteredLibrary.map((item) => (
-              <div
-                key={item.id}
-                className="rounded-xl bg-slate-950/90 border border-slate-800 hover:border-cyan-400/45 p-3 flex flex-col justify-between gap-2 transition"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="text-xs font-bold text-white leading-snug">{item.name}</span>
-                    <span className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded shrink-0 ${CAT_BADGE[item.category]}`}>
-                      {item.category.replace('_', ' ')}
-                    </span>
-                  </div>
-                  <div className="text-[11px] font-mono text-cyan-300 mt-1">
-                    {item.sets} × {item.reps} · <span className="text-slate-400">{item.loadNote}</span>
-                  </div>
-                  <p className="text-[11px] text-slate-400 mt-1 line-clamp-2">{item.cue}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleQuickAddFromLibrary(item)}
-                  className="w-full inline-flex items-center justify-center gap-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-400 hover:text-slate-950 border border-cyan-400/40 py-1.5 text-[11px] font-bold text-cyan-100 transition"
+            {filteredLibrary.map((item) => {
+              const catInfo = CAT_BADGE[item.category];
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-xl bg-slate-950/90 border border-slate-800 hover:border-cyan-400/45 p-3 flex flex-col justify-between gap-2 transition"
                 >
-                  <Plus className="w-3.5 h-3.5" /> Add to Training Day
-                </button>
-              </div>
-            ))}
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-xs font-bold text-white leading-snug">{item.name}</span>
+                      <span
+                        className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded border shrink-0 ${
+                          METHODOLOGY_BADGE[item.methodology]
+                        }`}
+                      >
+                        {item.methodology}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                      <span className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded ${catInfo.cls}`}>
+                        {catInfo.label}
+                      </span>
+                      <span className="text-[11px] font-mono text-cyan-300">
+                        {item.sets} × {item.reps}
+                      </span>
+                      <span className="text-[10px] text-slate-400">· {item.loadNote}</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-1 line-clamp-2">{item.cue}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickAddFromLibrary(item)}
+                    className="w-full inline-flex items-center justify-center gap-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-400 hover:text-slate-950 border border-cyan-400/40 py-1.5 text-[11px] font-bold text-cyan-100 transition"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add to Selected Day
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
 
-      {/* Training Days */}
+      {/* Detailed Weekly Day Cards */}
       <div className="space-y-4">
-        {plan.days.map((day) => (
-          <div key={day.id} className="hud-panel rounded-2xl p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
-              {editingDayId === day.id && isCoach ? (
+        {visibleDays.map((day) => {
+          const themeKey = inferDayTheme(day);
+          const theme = DAY_THEMES[themeKey];
+          const DayIcon = theme.Icon;
+          return (
+            <div key={day.id} className="hud-panel rounded-2xl p-5 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-800 pb-3">
+                {editingDayId === day.id && isCoach ? (
+                  <form
+                    onSubmit={(e) => handleSaveDayHeader(e, day.id)}
+                    className="grid grid-cols-1 sm:grid-cols-12 gap-2 flex-1"
+                  >
+                    <input
+                      type="text"
+                      value={dayLabelDraft}
+                      onChange={(e) => setDayLabelDraft(e.target.value)}
+                      placeholder="Day (e.g. Wednesday)"
+                      className="sm:col-span-3 rounded-lg bg-slate-950 border border-cyan-400/45 px-2.5 py-1.5 text-xs font-bold text-cyan-200"
+                    />
+                    <input
+                      type="text"
+                      value={dayFocusDraft}
+                      onChange={(e) => setDayFocusDraft(e.target.value)}
+                      placeholder="Day Focus (e.g. Eye & Reflex Training)"
+                      className="sm:col-span-5 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                    />
+                    <select
+                      value={dayThemeDraft}
+                      onChange={(e) => setDayThemeDraft(e.target.value as WorkoutDayTheme)}
+                      className="sm:col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 text-xs text-slate-200"
+                    >
+                      {(Object.keys(DAY_THEMES) as WorkoutDayTheme[]).map((tk) => (
+                        <option key={tk} value={tk}>
+                          {DAY_THEMES[tk].label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="submit"
+                      className="sm:col-span-2 rounded-lg bg-cyan-500 text-slate-950 font-bold px-3 py-1.5 text-xs"
+                    >
+                      Save Day
+                    </button>
+                    <input
+                      type="text"
+                      value={dayNoteDraft}
+                      onChange={(e) => setDayNoteDraft(e.target.value)}
+                      placeholder="Coach theme note for this day..."
+                      className="sm:col-span-12 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200"
+                    />
+                  </form>
+                ) : (
+                  <div className="space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <DayIcon className={`w-4 h-4 ${theme.iconColor}`} />
+                      <span className="text-xs font-black uppercase tracking-wider text-cyan-300">
+                        {day.dayLabel}
+                      </span>
+                      <span className="rounded-full bg-slate-900 border border-slate-700 px-2 py-0.5 text-[10px] font-semibold text-slate-300">
+                        {theme.label}
+                      </span>
+                    </div>
+                    <h3 className="text-base font-bold text-white">{day.focus}</h3>
+                    {day.coachNote && (
+                      <p className="text-xs text-slate-400">{day.coachNote}</p>
+                    )}
+                  </div>
+                )}
+
+                {isCoach && editingDayId !== day.id && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => startEditDay(day)}
+                      className="rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-300"
+                    >
+                      Customize Day
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTargetDayId(day.id);
+                        setShowLibrary(true);
+                      }}
+                      className="rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 px-2.5 py-1.5 text-[11px] font-bold text-cyan-200"
+                    >
+                      + From Library
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddingDayId(addingDayId === day.id ? null : day.id);
+                        if (day.weekday === 'wed') {
+                          setExCat('vision_reflex');
+                          setExMethod('Vision/Reflex');
+                        } else if (day.weekday === 'fri') {
+                          setExCat('nature_recovery');
+                          setExMethod('Nature/Recovery');
+                        } else if (day.weekday === 'tue') {
+                          setExCat('quickness');
+                          setExMethod('Russian');
+                        } else if (day.weekday === 'thu') {
+                          setExCat('mobility');
+                          setExMethod('Japanese');
+                        } else {
+                          setExCat('strength');
+                          setExMethod('American');
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 text-xs font-semibold text-cyan-200"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Custom Drill
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Add Custom Drill / Non-Standard Activity Form */}
+              {addingDayId === day.id && isCoach && (
                 <form
-                  onSubmit={(e) => handleSaveDayHeader(e, day.id)}
-                  className="flex flex-wrap items-center gap-2 flex-1"
+                  onSubmit={(e) => handleAddExercise(e, day.id)}
+                  className="rounded-xl bg-slate-950 border border-cyan-400/30 p-3 grid grid-cols-1 sm:grid-cols-12 gap-2"
                 >
                   <input
                     type="text"
-                    value={dayLabelDraft}
-                    onChange={(e) => setDayLabelDraft(e.target.value)}
-                    placeholder="Day Label (e.g. Monday — Lower Power)"
-                    className="rounded-lg bg-slate-950 border border-cyan-400/45 px-2.5 py-1 text-xs font-bold text-cyan-200"
+                    required
+                    value={exName}
+                    onChange={(e) => setExName(e.target.value)}
+                    placeholder="Drill / Activity name (e.g. Colored Wall-Ball Reflex)"
+                    className="sm:col-span-4 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                  />
+                  <select
+                    value={exMethod}
+                    onChange={(e) => setExMethod(e.target.value as TrainingMethodology)}
+                    className="sm:col-span-2 rounded-lg bg-slate-900 border border-slate-700 px-2 py-1.5 text-xs text-white"
+                  >
+                    {METHODOLOGIES.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={exCat}
+                    onChange={(e) => setExCat(e.target.value as WorkoutCategory)}
+                    className="sm:col-span-2 rounded-lg bg-slate-900 border border-slate-700 px-2 py-1.5 text-xs text-white"
+                  >
+                    <option value="strength">Strength</option>
+                    <option value="quickness">Quickness</option>
+                    <option value="vision_reflex">Eye & Reflex</option>
+                    <option value="nature_recovery">Nature & Reset</option>
+                    <option value="arm_care">Arm Care</option>
+                    <option value="mobility">Mobility</option>
+                  </select>
+                  <input
+                    type="number"
+                    value={exSets}
+                    onChange={(e) => setExSets(e.target.value)}
+                    placeholder="Sets"
+                    className="sm:col-span-1 rounded-lg bg-slate-900 border border-slate-700 px-2 py-1.5 text-xs text-white"
                   />
                   <input
                     type="text"
-                    value={dayFocusDraft}
-                    onChange={(e) => setDayFocusDraft(e.target.value)}
-                    placeholder="Focus"
-                    className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1 text-xs text-white flex-1 min-w-[160px]"
+                    value={exReps}
+                    onChange={(e) => setExReps(e.target.value)}
+                    placeholder="Reps / Time"
+                    className="sm:col-span-2 rounded-lg bg-slate-900 border border-slate-700 px-2 py-1.5 text-xs text-white"
                   />
                   <button
                     type="submit"
-                    className="rounded-lg bg-cyan-500 text-slate-950 font-bold px-3 py-1 text-xs"
+                    className="sm:col-span-1 rounded-lg bg-cyan-500 text-slate-950 font-bold text-xs px-2 py-1.5"
                   >
-                    Save
+                    Add
                   </button>
+                  <input
+                    type="text"
+                    value={exLoad}
+                    onChange={(e) => setExLoad(e.target.value)}
+                    placeholder="Equipment / Load (e.g. Ping-pong balls, 225 lbs, Outdoor trail)"
+                    className="sm:col-span-5 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                  />
+                  <input
+                    type="text"
+                    value={exCue}
+                    onChange={(e) => setExCue(e.target.value)}
+                    placeholder="Coach intent / cue"
+                    className="sm:col-span-7 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                  />
                 </form>
-              ) : (
-                <div>
-                  <div className="text-xs font-bold uppercase tracking-wider text-cyan-300">
-                    {day.dayLabel}
-                  </div>
-                  <h3 className="text-base font-bold text-white">{day.focus}</h3>
-                </div>
               )}
 
-              {isCoach && (
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => startEditDay(day)}
-                    className="rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-300"
-                  >
-                    Rename Day
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAddingDayId(addingDayId === day.id ? null : day.id)}
-                    className="inline-flex items-center gap-1 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 text-xs font-semibold text-cyan-200"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Custom Exercise
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveDay(day.id)}
-                    aria-label="Delete training day"
-                    className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
-            </div>
+              {/* Exercises & Activities List */}
+              <div className="space-y-2">
+                {day.exercises.length === 0 && (
+                  <p className="text-xs text-slate-500 py-2">
+                    Rest / open slot — tap <strong>+ From Library</strong> or <strong>+ Custom Drill</strong> to tailor this day.
+                  </p>
+                )}
+                {day.exercises.map((ex) => {
+                  const doneToday = ex.completedDates.includes(today);
+                  const isEditingThis = editingExKey === `${day.id}:${ex.id}`;
+                  const catInfo = CAT_BADGE[ex.category] ?? CAT_BADGE.strength;
+                  const methodBadge = ex.methodology ? METHODOLOGY_BADGE[ex.methodology] : null;
 
-            {addingDayId === day.id && isCoach && (
-              <form
-                onSubmit={(e) => handleAddExercise(e, day.id)}
-                className="rounded-xl bg-slate-950 border border-cyan-400/30 p-3 grid grid-cols-1 sm:grid-cols-6 gap-2"
-              >
-                <input
-                  type="text"
-                  required
-                  value={exName}
-                  onChange={(e) => setExName(e.target.value)}
-                  placeholder="Exercise name"
-                  className="sm:col-span-2 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
-                />
-                <select
-                  value={exCat}
-                  onChange={(e) => setExCat(e.target.value as WorkoutExercise['category'])}
-                  className="rounded-lg bg-slate-900 border border-slate-700 px-2 py-1.5 text-xs text-white"
-                >
-                  <option value="strength">Strength</option>
-                  <option value="quickness">Quickness</option>
-                  <option value="arm_care">Arm Care</option>
-                  <option value="mobility">Mobility</option>
-                </select>
-                <input
-                  type="number"
-                  value={exSets}
-                  onChange={(e) => setExSets(e.target.value)}
-                  placeholder="Sets"
-                  className="rounded-lg bg-slate-900 border border-slate-700 px-2 py-1.5 text-xs text-white"
-                />
-                <input
-                  type="text"
-                  value={exReps}
-                  onChange={(e) => setExReps(e.target.value)}
-                  placeholder="Reps"
-                  className="rounded-lg bg-slate-900 border border-slate-700 px-2 py-1.5 text-xs text-white"
-                />
-                <button
-                  type="submit"
-                  className="rounded-lg bg-cyan-500 text-slate-950 font-bold text-xs px-3 py-1.5"
-                >
-                  Save
-                </button>
-                <input
-                  type="text"
-                  value={exLoad}
-                  onChange={(e) => setExLoad(e.target.value)}
-                  placeholder="Load / RPE (e.g. 185 lbs)"
-                  className="sm:col-span-2 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
-                />
-                <input
-                  type="text"
-                  value={exCue}
-                  onChange={(e) => setExCue(e.target.value)}
-                  placeholder="Coaching cue"
-                  className="sm:col-span-4 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
-                />
-              </form>
-            )}
-
-            <div className="space-y-2">
-              {day.exercises.length === 0 && (
-                <p className="text-xs text-slate-500 py-2">
-                  No exercises in this block yet — open <strong>Click-to-Build Library</strong> above to add lifts with one click.
-                </p>
-              )}
-              {day.exercises.map((ex) => {
-                const doneToday = ex.completedDates.includes(today);
-                const isEditingThis = editingExKey === `${day.id}:${ex.id}`;
-                return (
-                  <div
-                    key={ex.id}
-                    className={`rounded-xl border p-3.5 transition ${
-                      doneToday
-                        ? 'bg-emerald-500/10 border-emerald-500/40'
-                        : 'bg-slate-900/70 border-slate-800'
-                    }`}
-                  >
-                    {isEditingThis && isCoach ? (
-                      <form
-                        onSubmit={(e) => handleSaveEditExercise(e, day.id, ex.id)}
-                        className="grid grid-cols-1 sm:grid-cols-6 gap-2"
-                      >
-                        <div className="sm:col-span-2 text-xs font-bold text-white flex items-center">
-                          {ex.name}
-                        </div>
-                        <input
-                          type="number"
-                          value={editExSets}
-                          onChange={(e) => setEditExSets(e.target.value)}
-                          placeholder="Sets"
-                          className="rounded-lg bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-white"
-                        />
-                        <input
-                          type="text"
-                          value={editExReps}
-                          onChange={(e) => setEditExReps(e.target.value)}
-                          placeholder="Reps"
-                          className="rounded-lg bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-white"
-                        />
-                        <input
-                          type="text"
-                          value={editExLoad}
-                          onChange={(e) => setEditExLoad(e.target.value)}
-                          placeholder="Load"
-                          className="rounded-lg bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-white"
-                        />
-                        <button
-                          type="submit"
-                          className="rounded-lg bg-cyan-500 text-slate-950 font-bold text-xs py-1"
+                  return (
+                    <div
+                      key={ex.id}
+                      className={`rounded-xl border p-3.5 transition ${
+                        doneToday
+                          ? 'bg-emerald-500/10 border-emerald-500/40'
+                          : 'bg-slate-900/70 border-slate-800'
+                      }`}
+                    >
+                      {isEditingThis && isCoach ? (
+                        <form
+                          onSubmit={(e) => handleSaveEditExercise(e, day.id, ex.id)}
+                          className="grid grid-cols-1 sm:grid-cols-12 gap-2"
                         >
-                          Update
-                        </button>
-                        <input
-                          type="text"
-                          value={editExCue}
-                          onChange={(e) => setEditExCue(e.target.value)}
-                          placeholder="Coaching cue"
-                          className="sm:col-span-6 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1 text-xs text-white"
-                        />
-                      </form>
-                    ) : (
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-bold text-white">{ex.name}</span>
-                            <span
-                              className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${CAT_BADGE[ex.category]}`}
+                          <input
+                            type="text"
+                            value={editExName}
+                            onChange={(e) => setEditExName(e.target.value)}
+                            className="sm:col-span-4 rounded-lg bg-slate-950 border border-cyan-400/40 px-2.5 py-1 text-xs font-bold text-white"
+                          />
+                          <select
+                            value={editExMethod}
+                            onChange={(e) => setEditExMethod(e.target.value as TrainingMethodology)}
+                            className="sm:col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-white"
+                          >
+                            {METHODOLOGIES.map((m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ))}
+                          </select>
+                          <select
+                            value={editExCat}
+                            onChange={(e) => setEditExCat(e.target.value as WorkoutCategory)}
+                            className="sm:col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-white"
+                          >
+                            <option value="strength">Strength</option>
+                            <option value="quickness">Quickness</option>
+                            <option value="vision_reflex">Eye & Reflex</option>
+                            <option value="nature_recovery">Nature & Reset</option>
+                            <option value="arm_care">Arm Care</option>
+                            <option value="mobility">Mobility</option>
+                          </select>
+                          <input
+                            type="number"
+                            value={editExSets}
+                            onChange={(e) => setEditExSets(e.target.value)}
+                            placeholder="Sets"
+                            className="sm:col-span-1 rounded-lg bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-white"
+                          />
+                          <input
+                            type="text"
+                            value={editExReps}
+                            onChange={(e) => setEditExReps(e.target.value)}
+                            placeholder="Reps"
+                            className="sm:col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-white"
+                          />
+                          <button
+                            type="submit"
+                            className="sm:col-span-1 rounded-lg bg-cyan-500 text-slate-950 font-bold text-xs py-1"
+                          >
+                            Save
+                          </button>
+                          <input
+                            type="text"
+                            value={editExLoad}
+                            onChange={(e) => setEditExLoad(e.target.value)}
+                            placeholder="Equipment / Load"
+                            className="sm:col-span-4 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1 text-xs text-white"
+                          />
+                          <input
+                            type="text"
+                            value={editExCue}
+                            onChange={(e) => setEditExCue(e.target.value)}
+                            placeholder="Coaching cue"
+                            className="sm:col-span-8 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1 text-xs text-white"
+                          />
+                        </form>
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-sm font-bold text-white">{ex.name}</span>
+                              {ex.methodology && methodBadge && (
+                                <span
+                                  className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${methodBadge}`}
+                                >
+                                  {ex.methodology}
+                                </span>
+                              )}
+                              <span
+                                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${catInfo.cls}`}
+                              >
+                                {catInfo.label}
+                              </span>
+                              <span className="text-xs font-mono text-cyan-300">
+                                {ex.sets} × {ex.reps}
+                              </span>
+                              {ex.loadNote && (
+                                <span className="text-xs text-slate-400">· {ex.loadNote}</span>
+                              )}
+                            </div>
+                            <p className="text-xs text-slate-400">{ex.cue}</p>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleExerciseToday(day.id, ex.id)}
+                              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold border transition ${
+                                doneToday
+                                  ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                                  : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                              }`}
                             >
-                              {ex.category.replace('_', ' ')}
-                            </span>
-                            <span className="text-xs font-mono text-cyan-300">
-                              {ex.sets} × {ex.reps}
-                            </span>
-                            {ex.loadNote && (
-                              <span className="text-xs text-slate-400">· {ex.loadNote}</span>
+                              {doneToday ? (
+                                <CheckCircle2 className="w-4 h-4" />
+                              ) : (
+                                <Circle className="w-4 h-4" />
+                              )}
+                              <span>{doneToday ? 'Done Today' : 'Mark Done Today'}</span>
+                            </button>
+                            {isCoach && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => startEditExercise(day.id, ex)}
+                                  aria-label="Edit exercise"
+                                  className="p-2 rounded-lg text-slate-400 hover:text-cyan-300"
+                                >
+                                  <Edit3 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveExercise(day.id, ex.id)}
+                                  aria-label="Remove exercise"
+                                  className="p-2 rounded-lg text-slate-500 hover:text-rose-400"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </>
                             )}
                           </div>
-                          <p className="text-xs text-slate-400">{ex.cue}</p>
                         </div>
-
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => toggleExerciseToday(day.id, ex.id)}
-                            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold border transition ${
-                              doneToday
-                                ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                                : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                            }`}
-                          >
-                            {doneToday ? (
-                              <CheckCircle2 className="w-4 h-4" />
-                            ) : (
-                              <Circle className="w-4 h-4" />
-                            )}
-                            <span>{doneToday ? 'Done Today' : 'Mark Done Today'}</span>
-                          </button>
-                          {isCoach && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => startEditExercise(day.id, ex)}
-                                aria-label="Edit exercise"
-                                className="p-2 rounded-lg text-slate-400 hover:text-cyan-300"
-                              >
-                                <Edit3 className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveExercise(day.id, ex.id)}
-                                aria-label="Remove exercise"
-                                className="p-2 rounded-lg text-slate-500 hover:text-rose-400"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

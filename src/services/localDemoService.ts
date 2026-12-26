@@ -14,6 +14,7 @@ import type {
   WorkoutPlan,
 } from '../types/domain';
 import { createInitialDemoState, type DemoSeedState } from '../data/sampleData';
+import { buildDefaultSevenDaySchedule } from '../data/coachingLibrary';
 import { formatLocalDateKey } from '../data/quoteBank';
 import type { DataService, ProvisionStudentInput, RegisterCoachInput } from './dataService';
 
@@ -606,14 +607,19 @@ export class LocalDemoService implements DataService {
     const state = this.loadState();
     const session = this.requireSession();
     this.assertStudentAccess(state, session, studentId);
-    return (
-      state.workoutsByStudent[studentId] ?? {
-        studentId,
-        title: 'Training Plan',
-        updatedAt: new Date().toISOString(),
-        days: [],
-      }
-    );
+    const existing = state.workoutsByStudent[studentId];
+    if (existing && existing.days.some((d) => Boolean(d.weekday))) {
+      return existing;
+    }
+    const upgraded: WorkoutPlan = {
+      studentId,
+      title: existing?.title || 'Weekly Hybrid Schedule (Global Theory + Reflex & Nature)',
+      updatedAt: new Date().toISOString(),
+      days: buildDefaultSevenDaySchedule(),
+    };
+    state.workoutsByStudent[studentId] = upgraded;
+    this.saveState(state);
+    return upgraded;
   }
 
   async saveWorkoutPlan(plan: WorkoutPlan): Promise<WorkoutPlan> {

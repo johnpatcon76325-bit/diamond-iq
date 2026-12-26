@@ -1,105 +1,289 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, AlertTriangle, Box, Eye, ScanLine } from 'lucide-react';
-import type { MarkupStroke, VideoClip } from '../../types/domain';
-import { evaluateMechanics } from '../../biomechanics/evaluators';
-import { BottomControlDock } from '../video/BottomControlDock';
-import { SPenCanvas } from '../video/SPenCanvas';
-import { HologramScene, type HologramCameraPreset } from './HologramScene';
-import { VideoDigitalizedStage } from './VideoDigitalizedStage';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  HoloCornerFrame,
-  HoloRadarGauge,
-  HoloSpinalCoreScanner,
-  HoloTelemetryBar,
-} from './SciFiHudWidgets';
-import { findNearestFrameIndex, POWER_TIER_COLORS } from './hologramUtils';
+  Clock,
+  Eraser,
+  Film,
+  Grid,
+  Hand,
+  Mic,
+  PenTool,
+  PlayCircle,
+  Plus,
+  RotateCcw,
+  Save,
+  Square,
+  Trash2,
+  Video as VideoIcon,
+  Volume2,
+  ZoomIn,
+} from 'lucide-react';
+import type {
+  BreakdownEvent,
+  MarkupStroke,
+  MarkupTool,
+  VideoClip,
+  VoiceoverBreakdown,
+} from '../../types/domain';
+import {
+  startUniversalVoiceRecorder,
+  type UniversalVoiceRecorder,
+} from '../../media/audioEncoder';
+import { BottomControlDock } from '../video/BottomControlDock';
+import {
+  SPenCanvas,
+  STROKE_WIDTHS,
+  TELESTRATOR_COLORS,
+  TELESTRATOR_TOOLS,
+} from '../video/SPenCanvas';
+import { findNearestFrameIndex } from './hologramUtils';
 
 interface DeepAnalysisTabProps {
   video: VideoClip | null;
+  videos: VideoClip[];
   resolvedVideoUrl?: string;
-  athleteWeightLbs?: number;
   currentTimeSec: number;
   isPlaying: boolean;
   playbackRate: number;
   drawMode: boolean;
   isCoach: boolean;
+  onSelectVideo: (video: VideoClip) => void;
+  onSaveVideo: (video: VideoClip, blob?: Blob) => Promise<void>;
+  onSaveAudioBlob: (key: string, blob: Blob) => Promise<string>;
+  onResolveMediaUrl: (url: string) => Promise<string>;
   onTimeChange: (timeSec: number) => void;
   onPlayingChange: (playing: boolean) => void;
   onPlaybackRateChange: (rate: number) => void;
   onToggleDraw: () => void;
-  onAddStroke: (stroke: MarkupStroke) => void;
-  onUndoStroke: () => void;
-  onClearStrokes: () => void;
   onSwitchToVideo: () => void;
 }
 
+const DEMO_POSE_LINKS: [number, number][] = [
+  [11, 12],
+  [11, 13],
+  [13, 15],
+  [12, 14],
+  [14, 16],
+  [11, 23],
+  [12, 24],
+  [23, 24],
+  [23, 25],
+  [25, 27],
+  [24, 26],
+  [26, 28],
+];
+
 export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
   video,
+  videos,
   resolvedVideoUrl,
-  athleteWeightLbs = 175,
   currentTimeSec,
   isPlaying,
   playbackRate,
   drawMode,
+  isCoach,
+  onSelectVideo,
+  onSaveVideo,
+  onSaveAudioBlob,
+  onResolveMediaUrl,
   onTimeChange,
   onPlayingChange,
   onPlaybackRateChange,
   onToggleDraw,
-  onAddStroke,
-  onUndoStroke,
-  onClearStrokes,
   onSwitchToVideo,
 }) => {
-  const isRealVideo = Boolean(resolvedVideoUrl && !resolvedVideoUrl.startsWith('sample://'));
-  const [renderMode, setRenderMode] = useState<'digitalized-video' | '3d-hologram'>(
-    isRealVideo ? 'digitalized-video' : '3d-hologram'
-  );
-  const [cameraPreset, setCameraPreset] = useState<HologramCameraPreset>('threeQuarter');
-  // 0 = pure dark-void glowing hologram (exact reference style), up to 0.55 = subtle X-Ray video backdrop
-  const [backdropBlend, setBackdropBlend] = useState<number>(0.12);
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
+  const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const timeRef = useRef(currentTimeSec);
   timeRef.current = currentTimeSec;
 
-  useEffect(() => {
-    setRenderMode(isRealVideo ? 'digitalized-video' : '3d-hologram');
-  }, [video?.id, isRealVideo]);
+  // Telestrator toolbar state (docked cleanly above video — never blocks the player)
+  const [tool, setTool] = useState<MarkupTool>('pen');
+  const [color, setColor] = useState<string>('#00E5FF');
+  const [strokeWidth, setStrokeWidth] = useState<number>(3.8);
+  const [pinMoment, setPinMoment] = useState<boolean>(false);
+  const [palmReject, setPalmReject] = useState<boolean>(false);
+  const [showGrid, setShowGrid] = useState<boolean>(false);
+  const [zoom, setZoom] = useState<1 | 1.5 | 2>(1);
 
-  // Drive live hologram playback clock directly inside Deep Analysis when Play is active
+  // Coach voiceover recording & synchronized playback state
+  const [isRecordingVoiceover, setIsRecordingVoiceover] = useState(false);
+  const [voiceoverElapsedSec, setVoiceoverElapsedSec] = useState(0);
+  const voiceRecorderRef = useRef<UniversalVoiceRecorder | null>(null);
+  const voiceStartMsRef = useRef<number>(0);
+  const breakdownEventsRef = useRef<BreakdownEvent[]>([]);
+  const [playingBreakdownId, setPlayingBreakdownId] = useState<string | null>(null);
+  const [replayStrokes, setReplayStrokes] = useState<MarkupStroke[] | null>(null);
+  const breakdownAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  // Coach written breakdown notes
+  const [notesDraft, setNotesDraft] = useState<string>(video?.coachNotes ?? '');
+  const [notesSavedToast, setNotesSavedToast] = useState(false);
+
   useEffect(() => {
-    if (!isPlaying || !video || video.poseFrames.length === 0) return;
-    const minT = video.poseFrames[0].timeSec;
-    const maxT = video.poseFrames[video.poseFrames.length - 1].timeSec || video.durationSec;
+    setNotesDraft(video?.coachNotes ?? '');
+    setNotesSavedToast(false);
+    setPlayingBreakdownId(null);
+    setReplayStrokes(null);
+    breakdownAudioRef.current?.pause();
+  }, [video?.id]);
+
+  // Clean up mic and audio playback on unmount
+  useEffect(() => {
+    return () => {
+      voiceRecorderRef.current?.stop().catch(() => undefined);
+      breakdownAudioRef.current?.pause();
+    };
+  }, []);
+
+  const isSampleVideo = Boolean(video?.videoUrl.startsWith('sample://'));
+  const durationSec = video?.durationSec ?? 2.0;
+
+  // Sync HTML5 video playback & speed
+  useEffect(() => {
+    const el = videoElRef.current;
+    if (!el || isSampleVideo) return;
+    el.playbackRate = playbackRate;
+    if (isPlaying) {
+      el.play().catch(() => onPlayingChange(false));
+    } else {
+      el.pause();
+    }
+  }, [isPlaying, playbackRate, isSampleVideo, resolvedVideoUrl]);
+
+  // Keep real <video> synced when scrubbed externally
+  useEffect(() => {
+    const el = videoElRef.current;
+    if (!el || isSampleVideo) return;
+    if (Math.abs(el.currentTime - currentTimeSec) > 0.04) {
+      el.currentTime = currentTimeSec;
+    }
+  }, [currentTimeSec, isSampleVideo]);
+
+  // Drive playback clock for built-in sample clips
+  useEffect(() => {
+    if (!isSampleVideo || !isPlaying || !video) return;
     let raf = 0;
     let last = performance.now();
     const tick = (now: number) => {
       const dt = ((now - last) / 1000) * playbackRate;
       last = now;
       const next = timeRef.current + dt;
-      const looped = next >= maxT ? minT : Number(next.toFixed(3));
+      const looped = next >= video.durationSec ? 0 : Number(next.toFixed(3));
       timeRef.current = looped;
       onTimeChange(looped);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [isPlaying, playbackRate, video?.id, video?.durationSec, onTimeChange]);
+  }, [isSampleVideo, isPlaying, playbackRate, video?.id, video?.durationSec, onTimeChange]);
 
-  const report = useMemo(() => {
-    if (!video) return null;
-    if (video.report) return video.report;
-    if (video.poseFrames.length > 0) {
-      return evaluateMechanics(video.mode, video.poseFrames, video.handedness, video.cameraAngle);
+  // Render clean batting cage/mound demo stage for built-in sample clips
+  useEffect(() => {
+    if (!isSampleVideo || !video || !sampleCanvasRef.current) return;
+    const canvas = sampleCanvasRef.current;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const bg = ctx.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, '#0a1222');
+    bg.addColorStop(0.72, '#0f1d33');
+    bg.addColorStop(1, '#12261e');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.strokeStyle = 'rgba(148,163,184,0.08)';
+    ctx.lineWidth = 1;
+    for (let x = 0; x < w; x += 36) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, h * 0.82);
+      ctx.stroke();
     }
-    return null;
-  }, [video]);
+    ctx.fillStyle = 'rgba(20, 83, 45, 0.35)';
+    ctx.fillRect(0, h * 0.82, w, h * 0.18);
 
-  if (!video || !report || video.poseFrames.length === 0) {
+    const frames = video.poseFrames;
+    if (frames.length) {
+      const frameIdx = findNearestFrameIndex(frames, currentTimeSec);
+      const ratio = frames.length > 1 ? frameIdx / (frames.length - 1) : 0;
+      const lms = frames[frameIdx].landmarks2D;
+
+      const lFoot = lms[27];
+      const rFoot = lms[28];
+      if (lFoot && rFoot) {
+        ctx.fillStyle = 'rgba(0,0,0,0.45)';
+        ctx.beginPath();
+        ctx.ellipse(((lFoot.x + rFoot.x) / 2) * w, h * 0.88, 72, 12, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 11;
+      ctx.lineCap = 'round';
+      for (const [a, b] of DEMO_POSE_LINKS) {
+        const pa = lms[a];
+        const pb = lms[b];
+        if (!pa || !pb) continue;
+        ctx.beginPath();
+        ctx.moveTo(pa.x * w, pa.y * h);
+        ctx.lineTo(pb.x * w, pb.y * h);
+        ctx.stroke();
+      }
+      const nose = lms[0];
+      if (nose) {
+        ctx.fillStyle = '#f8fafc';
+        ctx.beginPath();
+        ctx.arc(nose.x * w, nose.y * h, 17, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (video.mode === 'hitting' && lms[15] && lms[16]) {
+        const handX = ((lms[15].x + lms[16].x) / 2) * w;
+        const handY = ((lms[15].y + lms[16].y) / 2) * h;
+        const angle = -2.1 + ratio * 3.7;
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(handX, handY);
+        ctx.lineTo(handX + Math.cos(angle) * 95, handY + Math.sin(angle) * 95);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = 'rgba(15,23,42,0.78)';
+      ctx.fillRect(14, 14, 285, 28);
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = 'bold 12px monospace';
+      ctx.fillText(`DEMO ${video.mode.toUpperCase()} CLIP · IMPORT REAL VIDEO TO MARK UP`, 22, 32);
+    }
+  }, [isSampleVideo, video, currentTimeSec]);
+
+  // Voiceover recording elapsed timer
+  useEffect(() => {
+    if (!isRecordingVoiceover) return;
+    const interval = setInterval(() => {
+      setVoiceoverElapsedSec(Math.round((Date.now() - voiceStartMsRef.current) / 1000));
+    }, 500);
+    return () => clearInterval(interval);
+  }, [isRecordingVoiceover]);
+
+  const recordBreakdownEvent = (ev: Omit<BreakdownEvent, 'elapsedMs'>) => {
+    if (!isRecordingVoiceover) return;
+    breakdownEventsRef.current.push({
+      ...ev,
+      elapsedMs: Date.now() - voiceStartMsRef.current,
+    });
+  };
+
+  if (!video) {
     return (
-      <div className="holo-lab-stage holo-grid-bg rounded-2xl p-10 text-center space-y-3">
-        <Activity className="w-10 h-10 mx-auto text-cyan-400" />
-        <h3 className="text-lg font-bold text-white">No Deep Analysis Generated Yet</h3>
+      <div className="hud-panel rounded-2xl p-10 text-center space-y-3">
+        <VideoIcon className="w-10 h-10 mx-auto text-cyan-400" />
+        <h3 className="text-lg font-bold text-white">No Video Clip Selected</h3>
         <p className="text-sm text-slate-400 max-w-md mx-auto">
-          Open a clip in the <strong>Video</strong> tab and tap <strong>Run Deep Analysis</strong> to digitalize the player’s actual swing or throw into the glowing holographic power-transfer lab.
+          Record a live swing/throw or import a video in the <strong>Video</strong> tab, then come here to draw, measure angles, and record synchronized voiceover breakdowns.
         </p>
         <button
           type="button"
@@ -112,404 +296,678 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
     );
   }
 
-  const frames = video.poseFrames;
-  const frameIdx = findNearestFrameIndex(frames, currentTimeSec);
-  const ratio = frames.length > 1 ? frameIdx / (frames.length - 1) : 0;
-  const activeFrame = frames[frameIdx];
-  const activeWeight = report.weightTimeline[frameIdx] ?? {
-    timeSec: currentTimeSec,
-    rearPct: 50,
-    frontPct: 50,
-    comX: 0.5,
-    transferVelocity: 0,
-    confidence: report.confidence,
+  const handleSeek = (t: number) => {
+    const clamped = Math.max(0, Math.min(durationSec, t));
+    onTimeChange(clamped);
+    if (videoElRef.current && !isSampleVideo) {
+      videoElRef.current.currentTime = clamped;
+    }
+    recordBreakdownEvent({ videoTimeSec: clamped, playbackRate, activeTab: 'deep-analysis' });
   };
-  const activeJointTiers = report.perFrameJointTiers[frameIdx];
 
-  const activePhase =
-    [...report.phases].reverse().find((p) => currentTimeSec >= p.timeSec - 0.04) ?? report.phases[0];
-  const overallStyle = POWER_TIER_COLORS[report.overallTier];
+  const handleAddStroke = async (stroke: MarkupStroke) => {
+    recordBreakdownEvent({
+      videoTimeSec: currentTimeSec,
+      playbackRate,
+      activeTab: 'deep-analysis',
+      strokeAdded: stroke,
+    });
+    await onSaveVideo({
+      ...video,
+      markups: [...video.markups, stroke],
+      reviewedByCoach: isCoach ? true : video.reviewedByCoach,
+    });
+  };
+
+  const handleUndoStroke = async () => {
+    if (video.markups.length === 0) return;
+    await onSaveVideo({ ...video, markups: video.markups.slice(0, -1) });
+  };
+
+  const handleClearStrokes = async () => {
+    recordBreakdownEvent({
+      videoTimeSec: currentTimeSec,
+      playbackRate,
+      activeTab: 'deep-analysis',
+      strokesCleared: true,
+    });
+    await onSaveVideo({ ...video, markups: [] });
+  };
+
+  const handleToggleVoiceover = async () => {
+    if (isRecordingVoiceover) {
+      setIsRecordingVoiceover(false);
+      const recorder = voiceRecorderRef.current;
+      voiceRecorderRef.current = null;
+      if (!recorder) return;
+      try {
+        const wavBlob = await recorder.stop();
+        const breakdownId = `vo-${Date.now()}`;
+        const audioUrl = await onSaveAudioBlob(breakdownId, wavBlob);
+        const breakdown: VoiceoverBreakdown = {
+          id: breakdownId,
+          title: `Coach Breakdown (${new Date().toLocaleDateString()} · ${new Date().toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+          })})`,
+          audioUrl,
+          durationMs: Date.now() - voiceStartMsRef.current,
+          events: breakdownEventsRef.current,
+          createdAt: new Date().toISOString(),
+        };
+        await onSaveVideo({
+          ...video,
+          breakdowns: [breakdown, ...video.breakdowns],
+          reviewedByCoach: true,
+        });
+        setStatusMessage('Voiceover breakdown saved (universal WAV — plays on iPhone, Android & desktop).');
+      } catch (err) {
+        setStatusMessage(err instanceof Error ? err.message : 'Unable to save voiceover.');
+      }
+      return;
+    }
+
+    try {
+      // Automatically turn on drawing so coach can narrate and draw seamlessly
+      if (!drawMode) onToggleDraw();
+      breakdownEventsRef.current = [
+        { elapsedMs: 0, videoTimeSec: currentTimeSec, playbackRate, activeTab: 'deep-analysis' },
+      ];
+      voiceStartMsRef.current = Date.now();
+      setVoiceoverElapsedSec(0);
+      voiceRecorderRef.current = await startUniversalVoiceRecorder();
+      setIsRecordingVoiceover(true);
+      setStatusMessage('Recording live voiceover + video scrubbing + S-Pen drawings...');
+    } catch {
+      setStatusMessage('Microphone permission is needed to record a coach voiceover breakdown.');
+    }
+  };
+
+  const handleStopBreakdownReplay = () => {
+    breakdownAudioRef.current?.pause();
+    setPlayingBreakdownId(null);
+    setReplayStrokes(null);
+  };
+
+  const handlePlayBreakdown = async (bd: VoiceoverBreakdown) => {
+    if (playingBreakdownId === bd.id) {
+      handleStopBreakdownReplay();
+      return;
+    }
+    const resolvedAudio = await onResolveMediaUrl(bd.audioUrl);
+    if (!resolvedAudio) {
+      setStatusMessage('Audio clip unavailable on this device.');
+      return;
+    }
+    breakdownAudioRef.current?.pause();
+    const audio = new Audio(resolvedAudio);
+    breakdownAudioRef.current = audio;
+    setPlayingBreakdownId(bd.id);
+    setReplayStrokes([]);
+    onPlayingChange(false);
+
+    let evIdx = 0;
+    const sorted = [...bd.events].sort((a, b) => a.elapsedMs - b.elapsedMs);
+
+    const syncLoop = () => {
+      if (audio.paused || audio.ended) {
+        setPlayingBreakdownId(null);
+        setReplayStrokes(null);
+        return;
+      }
+      const elapsed = audio.currentTime * 1000;
+      while (evIdx < sorted.length && sorted[evIdx].elapsedMs <= elapsed) {
+        const ev = sorted[evIdx];
+        onTimeChange(ev.videoTimeSec);
+        if (videoElRef.current && !isSampleVideo) {
+          videoElRef.current.currentTime = ev.videoTimeSec;
+        }
+        onPlaybackRateChange(ev.playbackRate);
+        if (ev.strokesCleared) {
+          setReplayStrokes([]);
+        } else if (ev.strokeAdded) {
+          const added = ev.strokeAdded;
+          setReplayStrokes((prev) => [...(prev ?? []), added]);
+        }
+        evIdx++;
+      }
+      requestAnimationFrame(syncLoop);
+    };
+
+    audio.onended = () => {
+      setPlayingBreakdownId(null);
+      setReplayStrokes(null);
+    };
+    try {
+      await audio.play();
+      requestAnimationFrame(syncLoop);
+    } catch {
+      setPlayingBreakdownId(null);
+      setReplayStrokes(null);
+      setStatusMessage('Tap Play Breakdown again to allow audio playback in your browser.');
+    }
+  };
+
+  const handleDeleteBreakdown = async (bdId: string) => {
+    if (playingBreakdownId === bdId) handleStopBreakdownReplay();
+    await onSaveVideo({
+      ...video,
+      breakdowns: video.breakdowns.filter((b) => b.id !== bdId),
+    });
+  };
+
+  const handleSaveNotes = async () => {
+    await onSaveVideo({
+      ...video,
+      coachNotes: notesDraft,
+      reviewedByCoach: true,
+    });
+    setNotesSavedToast(true);
+    setTimeout(() => setNotesSavedToast(false), 2000);
+  };
+
+  const handleInsertTimestamp = () => {
+    const stamp = `[${currentTimeSec.toFixed(2)}s] `;
+    setNotesDraft((prev) => (prev ? `${prev}\n${stamp}` : stamp));
+  };
+
+  const nextZoom = () => {
+    setZoom((z) => (z === 1 ? 1.5 : z === 1.5 ? 2 : 1));
+  };
 
   return (
-    <div className="space-y-3">
-      {/* Tracking Quality Warning Banner (protects coach from wide/stadium low-visibility clips) */}
-      {report.trackingWarning && (
-        <div className="rounded-xl bg-amber-500/15 border border-amber-400/45 px-4 py-2.5 flex items-start gap-3 text-xs text-amber-100">
-          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-          <div>
-            <span className="font-bold text-amber-200">
-              Tracking Quality {report.trackingQualityPct ?? 0}% —{' '}
-            </span>
-            {report.trackingWarning}
-          </div>
-        </div>
-      )}
-
-      {/* Cinema-Grade Dark Sci-Fi Holographic Biomechanics Lab */}
-      <div className="holo-lab-stage holo-grid-bg rounded-2xl p-3.5 space-y-3">
-        {/* Top Radar Telemetry Strip (inspired by reference HUD dials) */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-2.5 border-b border-cyan-400/20">
-          <div className="flex items-center gap-3">
-            <div className="px-3 py-1.5 rounded-lg bg-cyan-500/10 border border-cyan-400/40">
-              <div className="text-[9px] font-mono uppercase tracking-[0.2em] text-cyan-300">
-                DIAMONDIQ KINETIC LAB
-              </div>
-              <div className="text-xs font-bold text-white uppercase tracking-wider">
-                {video.title} · {report.mode} ({video.handedness}H)
-              </div>
+    <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+      {/* Main Coach Telestrator & Video Stage */}
+      <div className="xl:col-span-8 space-y-3">
+        {/* Studio Header */}
+        <div className="hud-panel rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-cyan-500/15 border border-cyan-400/40 flex items-center justify-center">
+              <PenTool className="w-4 h-4 text-cyan-300" />
             </div>
-            {activePhase && (
-              <div className="hidden sm:block px-3 py-1.5 rounded-lg bg-slate-950/80 border border-cyan-500/25">
-                <div className="text-[9px] font-mono uppercase text-slate-400">ACTIVE PHASE</div>
-                <div className="text-xs font-mono font-bold text-cyan-200">{activePhase.label}</div>
+            <div>
+              <div className="text-sm font-bold text-white flex items-center gap-2">
+                <span>Coach Film Breakdown & Telestrator</span>
+                <span className="rounded-md bg-slate-800 border border-slate-700 px-2 py-0.5 text-[10px] font-mono uppercase text-cyan-300">
+                  {video.mode} · {video.handedness}H
+                </span>
               </div>
-            )}
+              <div className="text-[11px] text-slate-400 truncate max-w-md">{video.title}</div>
+            </div>
           </div>
 
-          {/* 4 Live Rotating Radar Gauges (compact so stage + controls sit on one screen) */}
-          <div className="flex items-center gap-3">
-            <HoloRadarGauge
-              value={report.overallScore}
-              unit="%"
-              label="Power"
-              sublabel={report.overallTier}
-              colorHex={overallStyle.hex}
-              size={54}
-            />
-            <HoloRadarGauge
-              value={activeWeight.rearPct}
-              unit="%"
-              label="Rear"
-              sublabel="BACK"
-              colorHex="#38f6ff"
-              size={54}
-            />
-            <HoloRadarGauge
-              value={activeWeight.frontPct}
-              unit="%"
-              label="Front"
-              sublabel="LEAD"
-              colorHex="#22c55e"
-              size={54}
-            />
-            <HoloRadarGauge
-              value={report.hipShoulderSeparationDeg}
-              max={60}
-              unit="°"
-              label="Coil"
-              sublabel="SEP"
-              colorHex="#a78bfa"
-              size={54}
-            />
-          </div>
-        </div>
-
-        {/* 3-Column Holographic Lab Console */}
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
-          {/* Left Console: Circular Spinal/Kinetic Core Scanner + Weight Transfer Curve */}
-          <div className="xl:col-span-3 space-y-3">
-            <HoloSpinalCoreScanner
-              accentHex={overallStyle.hex}
-              headline="Kinetic Chain Core"
-              metricLabel="Live Sequence Readout"
-              metricValue={`${report.overallScore}%`}
-              bullets={[
-                `Peak Rear Load: ${report.peakRearLoadPct}%`,
-                `Contact Front Load: ${report.contactFrontLoadPct}%`,
-                `Hip-Shoulder Coil: ${report.hipShoulderSeparationDeg}°`,
-              ]}
-            />
-
-            <HoloCornerFrame title="Weight Transfer Curve" badge={`${activeWeight.frontPct}% FRONT`}>
-              <div className="space-y-2.5">
-                <div className="space-y-1.5">
-                  <div>
-                    <div className="flex justify-between text-[11px] font-mono mb-0.5">
-                      <span className="text-slate-300">REAR FOOT</span>
-                      <span className="font-bold text-cyan-300">{activeWeight.rearPct}%</span>
-                    </div>
-                    <div className="h-2 rounded-full bg-slate-950 border border-cyan-500/20 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-blue-600 to-cyan-300 transition-all duration-75"
-                        style={{ width: `${activeWeight.rearPct}%` }}
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <div className="flex justify-between text-[11px] font-mono mb-0.5">
-                      <span className="text-slate-300">FRONT TRANSFER</span>
-                      <span className="font-bold text-emerald-300">{activeWeight.frontPct}%</span>
-                    </div>
-                    <div className="h-2 rounded-full bg-slate-950 border border-cyan-500/20 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-75"
-                        style={{ width: `${activeWeight.frontPct}%` }}
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Neon Waveform Graph */}
-                <div className="rounded-lg bg-[#010814] border border-cyan-500/25 p-2">
-                  <svg viewBox="0 0 220 82" className="w-full h-20">
-                    <line x1="0" y1="41" x2="220" y2="41" stroke="rgba(56,224,255,0.16)" strokeDasharray="3 3" />
-                    <polyline
-                      fill="none"
-                      stroke="#38f6ff"
-                      strokeWidth="2.2"
-                      style={{ filter: 'drop-shadow(0 0 5px #38f6ff)' }}
-                      points={report.weightTimeline
-                        .map((w, i) => {
-                          const x = (i / Math.max(1, report.weightTimeline.length - 1)) * 220;
-                          const y = 76 - (w.frontPct / 100) * 68;
-                          return `${x},${y}`;
-                        })
-                        .join(' ')}
-                    />
-                    <line x1={ratio * 220} y1="2" x2={ratio * 220} y2="80" stroke="#f59e0b" strokeWidth="1.8" />
-                    <circle
-                      cx={ratio * 220}
-                      cy={76 - (activeWeight.frontPct / 100) * 68}
-                      r="3.5"
-                      fill="#ffffff"
-                      stroke="#38f6ff"
-                      strokeWidth="1.5"
-                    />
-                  </svg>
-                </div>
-
-                <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
-                  <span>TRACKING {report.trackingQualityPct ?? 92}%</span>
-                  <span className="uppercase text-cyan-300">CONF: {report.confidence}</span>
-                </div>
-              </div>
-            </HoloCornerFrame>
-          </div>
-
-          {/* Center Main Holographic Stage + Controls Glued Directly Underneath (No Scrolling Needed!) */}
-          <div className="xl:col-span-6 relative rounded-xl overflow-hidden border border-cyan-400/40 flex flex-col bg-[#010611] shadow-[0_0_32px_rgba(0,212,255,0.16)]">
-            {/* Corner L-brackets on stage */}
-            <span className="pointer-events-none absolute top-0 left-0 w-4 h-4 border-t-2 border-l-2 border-cyan-300 z-30" />
-            <span className="pointer-events-none absolute top-0 right-0 w-4 h-4 border-t-2 border-r-2 border-cyan-300 z-30" />
-
-            {/* Viewport Container (sized so video/hologram + Play/Rewind/Slider all fit on one screen!) */}
-            <div className="relative h-[370px] sm:h-[420px]">
-
-            {/* Mode & Camera HUD Bar */}
-            <div className="absolute top-3 left-3 z-30 flex flex-wrap items-center gap-1 rounded-lg bg-[#020a18]/90 border border-cyan-400/40 p-1 backdrop-blur">
-              {isRealVideo && (
-                <button
-                  type="button"
-                  onClick={() => setRenderMode('digitalized-video')}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-mono font-bold transition ${
-                    renderMode === 'digitalized-video'
-                      ? 'bg-cyan-400 text-slate-950 shadow-[0_0_12px_rgba(56,246,255,0.65)]'
-                      : 'text-cyan-200 hover:text-white'
-                  }`}
-                >
-                  <ScanLine className="w-3.5 h-3.5" />
-                  1:1 Real Video
-                </button>
-              )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowGrid((g) => !g)}
+              title="Toggle vertical & horizontal alignment reference grid"
+              className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-bold border transition ${
+                showGrid
+                  ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                  : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+              }`}
+            >
+              <Grid className="w-3.5 h-3.5" />
+              <span>Grid</span>
+            </button>
+            <button
+              type="button"
+              onClick={nextZoom}
+              title="Cycle video zoom (1x / 1.5x / 2x)"
+              className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-bold border transition ${
+                zoom > 1
+                  ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                  : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+              }`}
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+              <span>{zoom}x</span>
+            </button>
+            {isCoach && (
               <button
                 type="button"
-                onClick={() => setRenderMode('3d-hologram')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-mono font-bold transition ${
-                  renderMode === '3d-hologram'
-                    ? 'bg-cyan-400 text-slate-950 shadow-[0_0_12px_rgba(56,246,255,0.65)]'
-                    : 'text-cyan-200 hover:text-white'
+                onClick={handleToggleVoiceover}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-extrabold border transition ${
+                  isRecordingVoiceover
+                    ? 'bg-red-500 text-white border-red-400 animate-pulse'
+                    : 'bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border-rose-400/40'
                 }`}
               >
-                <Box className="w-3.5 h-3.5" />
-                3D Holo Athlete
+                {isRecordingVoiceover ? (
+                  <>
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                    <span>Stop Rec ({voiceoverElapsedSec}s)</span>
+                  </>
+                ) : (
+                  <>
+                    <Mic className="w-3.5 h-3.5" />
+                    <span>Record Voiceover</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {statusMessage && (
+          <div className="rounded-xl bg-cyan-500/15 border border-cyan-400/35 px-4 py-2 text-xs text-cyan-100">
+            {statusMessage}
+          </div>
+        )}
+
+        {/* Unified Film Room Frame: Docked Drawing Bar (top) + Clean Video Canvas + Playback Dock (directly underneath) */}
+        <div className="rounded-2xl overflow-hidden bg-black border border-cyan-500/30 shadow-2xl">
+          {/* Docked Telestrator Toolbar — ALWAYS accessible right above the video without blocking the hitter/pitcher */}
+          <div className="bg-[#050c1b] border-b border-cyan-500/25 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1">
+              {TELESTRATOR_TOOLS.map(({ id, icon: Icon, label }) => {
+                const isSelected = drawMode && tool === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      setTool(id);
+                      if (!drawMode) onToggleDraw();
+                    }}
+                    title={label}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition ${
+                      isSelected
+                        ? 'bg-cyan-400 text-slate-950 shadow-sm'
+                        : 'bg-slate-900/90 text-slate-300 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Coaching Ink Colors */}
+              <div className="flex items-center gap-1">
+                {TELESTRATOR_COLORS.map((c) => (
+                  <button
+                    key={c.hex}
+                    type="button"
+                    title={c.label}
+                    aria-label={`Ink color ${c.label}`}
+                    onClick={() => {
+                      setColor(c.hex);
+                      if (!drawMode) onToggleDraw();
+                    }}
+                    style={{ backgroundColor: c.hex }}
+                    className={`w-5 h-5 rounded-full border-2 transition ${
+                      color === c.hex ? 'border-white scale-110 ring-2 ring-cyan-400/50' : 'border-slate-800'
+                    }`}
+                  />
+                ))}
+              </div>
+
+              <div className="w-px h-5 bg-slate-800" />
+
+              {/* Stroke Thickness */}
+              <div className="flex items-center gap-0.5 rounded-lg bg-slate-900 p-0.5">
+                {STROKE_WIDTHS.map((sw) => (
+                  <button
+                    key={sw.label}
+                    type="button"
+                    onClick={() => setStrokeWidth(sw.value)}
+                    className={`px-2 py-1 rounded text-[10px] font-bold transition ${
+                      strokeWidth === sw.value
+                        ? 'bg-cyan-500/30 text-cyan-100'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {sw.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Pin Moment vs Full Clip */}
+              <button
+                type="button"
+                onClick={() => setPinMoment((v) => !v)}
+                title="Toggle whether drawings stay across the full clip or only appear around this timestamp (±0.55s)"
+                className={`px-2 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition ${
+                  pinMoment
+                    ? 'bg-amber-400/25 text-amber-200 border border-amber-400/50'
+                    : 'bg-slate-900 text-slate-300 border border-slate-800'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>{pinMoment ? 'This Moment' : 'Full Clip'}</span>
               </button>
 
-              {renderMode === '3d-hologram' && (
-                <>
-                  <span className="w-px h-4 bg-cyan-500/30 mx-0.5" />
-                  <Eye className="w-3.5 h-3.5 text-cyan-400 mx-0.5" />
-                  {(
-                    [
-                      { id: 'match', label: 'Side' },
-                      { id: 'threeQuarter', label: '3/4' },
-                      { id: 'front', label: 'Front' },
-                      { id: 'overhead', label: 'Top' },
-                    ] as const
-                  ).map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => setCameraPreset(p.id)}
-                      className={`px-2 py-1 rounded text-[10px] font-mono font-bold transition ${
-                        cameraPreset === p.id
-                          ? 'bg-cyan-500/30 text-cyan-100 border border-cyan-400/50'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </>
-              )}
-            </div>
+              {/* S-Pen Palm Rejection */}
+              <button
+                type="button"
+                onClick={() => setPalmReject((v) => !v)}
+                title="S-Pen Palm Rejection Lock (ignores finger/palm touches)"
+                className={`px-2 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition ${
+                  palmReject
+                    ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/50'
+                    : 'bg-slate-900 text-slate-300 border border-slate-800'
+                }`}
+              >
+                <Hand className="w-3.5 h-3.5" />
+                <span>{palmReject ? 'S-Pen Only' : 'Touch+Pen'}</span>
+              </button>
 
-            {/* Continuous Power-Transfer Gradient Legend Top-Right */}
-            <div className="absolute top-3 right-3 z-30 hidden sm:flex items-center gap-2 rounded-lg bg-[#020a18]/90 border border-cyan-400/30 px-2.5 py-1.5 text-[9px] font-mono font-bold">
-              <span className="text-red-400">LOSS</span>
-              <span
-                className="w-20 h-2 rounded-full inline-block"
-                style={{
-                  background:
-                    'linear-gradient(90deg, #ef3030 0%, #f97316 34%, #eec612 67%, #18d666 100%)',
-                }}
-              />
-              <span className="text-emerald-300">OPTIMAL</span>
+              {/* Undo & Clear */}
+              <button
+                type="button"
+                onClick={handleUndoStroke}
+                disabled={video.markups.length === 0}
+                title="Undo last drawing"
+                className="p-1.5 rounded-lg bg-slate-900 text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleClearStrokes}
+                disabled={video.markups.length === 0}
+                title="Clear all drawings"
+                className="p-1.5 rounded-lg bg-slate-900 text-rose-400 hover:bg-slate-800 disabled:opacity-40"
+              >
+                <Eraser className="w-3.5 h-3.5" />
+              </button>
             </div>
+          </div>
 
-              {renderMode === 'digitalized-video' && resolvedVideoUrl ? (
-                <VideoDigitalizedStage
-                  clipId={video.id}
-                  videoUrl={resolvedVideoUrl}
-                  currentTimeSec={currentTimeSec}
-                  frame={activeFrame}
-                  report={report}
-                  activeWeight={activeWeight}
-                  activeJointTiers={activeJointTiers}
-                  handedness={video.handedness}
-                  backdropBlend={backdropBlend}
+          {/* Crisp Real Video + Optional Alignment Grid + Live S-Pen Drawing Canvas */}
+          <div className="relative h-[360px] sm:h-[430px] lg:h-[460px] flex items-center justify-center bg-black overflow-hidden">
+            <div
+              className="relative w-full h-full flex items-center justify-center transition-transform duration-150"
+              style={{ transform: `scale(${zoom})` }}
+            >
+              {isSampleVideo ? (
+                <canvas
+                  ref={sampleCanvasRef}
+                  width={960}
+                  height={540}
+                  className="w-full h-full object-contain"
                 />
               ) : (
-                <HologramScene
-                  frame={activeFrame}
-                  mode={video.mode}
-                  handedness={video.handedness}
-                  athleteWeightLbs={athleteWeightLbs}
-                  jointTiers={activeJointTiers}
-                  zoneScores={Object.fromEntries(
-                    report.jointDiagnostics.map((d) => [d.zone, d.score])
-                  ) as Record<'rearHip' | 'pelvisCore' | 'frontKnee' | 'shoulders' | 'handsArm', number>}
-                  rearLoadPct={activeWeight.rearPct}
-                  frontLoadPct={activeWeight.frontPct}
-                  cameraPreset={cameraPreset}
+                <video
+                  ref={videoElRef}
+                  src={resolvedVideoUrl}
+                  crossOrigin="anonymous"
+                  playsInline
+                  muted
+                  onTimeUpdate={(e) => onTimeChange(Number(e.currentTarget.currentTime.toFixed(3)))}
+                  onEnded={() => onPlayingChange(false)}
+                  className="w-full h-full object-contain"
                 />
+              )}
+
+              {/* Optional Plumb-Line & Horizon Alignment Reference Grid */}
+              {showGrid && (
+                <div className="pointer-events-none absolute inset-0 z-10">
+                  <div className="w-full h-full grid grid-cols-6 grid-rows-4">
+                    {Array.from({ length: 24 }).map((_, i) => (
+                      <div key={i} className="border border-cyan-300/15" />
+                    ))}
+                  </div>
+                  <div className="absolute inset-y-0 left-1/2 w-px bg-cyan-400/45" />
+                  <div className="absolute inset-x-0 top-1/2 h-px bg-cyan-400/45" />
+                </div>
               )}
 
               <SPenCanvas
                 active={drawMode}
-                strokes={video.markups}
+                toolbarMode="none"
+                controlledTool={tool}
+                controlledColor={color}
+                controlledStrokeWidth={strokeWidth}
+                controlledPinMoment={pinMoment}
+                controlledPalmReject={palmReject}
+                onToolChange={setTool}
+                onColorChange={setColor}
+                onStrokeWidthChange={setStrokeWidth}
+                onPinMomentChange={setPinMoment}
+                onPalmRejectChange={setPalmReject}
+                strokes={replayStrokes ?? video.markups}
                 currentTimeSec={currentTimeSec}
-                durationSec={video.durationSec}
-                onAddStroke={onAddStroke}
-                onUndo={onUndoStroke}
-                onClear={onClearStrokes}
+                durationSec={durationSec}
+                onAddStroke={handleAddStroke}
+                onUndo={handleUndoStroke}
+                onClear={handleClearStrokes}
               />
             </div>
 
-            <div className="bg-[#020917] border-t border-cyan-400/25 px-3.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-cyan-200/80">
-              <span>
-                {renderMode === 'digitalized-video'
-                  ? '1:1 HD SILHOUETTE HOLOGRAM · REAL VIDEO MIMIC'
-                  : 'SCULPTED 3D RIGGED ATHLETE · DRAG TO ORBIT 360°'}
-              </span>
-              <div className="flex items-center gap-3">
-                {renderMode === 'digitalized-video' && (
-                  <label className="inline-flex items-center gap-1.5 text-cyan-200">
-                    <span>VIDEO BG:</span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={0.55}
-                      step={0.05}
-                      value={backdropBlend}
-                      onChange={(e) => setBackdropBlend(Number(e.target.value))}
-                      className="w-20 accent-cyan-400"
-                    />
-                  </label>
-                )}
-                <span className="text-cyan-300 font-bold">
-                  FRM {String(frameIdx + 1).padStart(2, '0')}/{frames.length}
-                </span>
+            {isRecordingVoiceover && (
+              <div className="pointer-events-none absolute top-3 left-3 z-30 inline-flex items-center gap-2 rounded-full bg-red-600/95 px-3 py-1 text-xs font-extrabold text-white shadow-lg animate-pulse">
+                <span className="w-2 h-2 rounded-full bg-white" />
+                REC VOICEOVER · {voiceoverElapsedSec}s
               </div>
+            )}
+
+            {playingBreakdownId && (
+              <div className="absolute top-3 left-3 z-30 inline-flex items-center gap-2 rounded-full bg-emerald-500/95 px-3 py-1 text-xs font-extrabold text-slate-950 shadow-lg">
+                <Volume2 className="w-3.5 h-3.5" />
+                <span>Playing Synced Coach Breakdown</span>
+                <button
+                  type="button"
+                  onClick={handleStopBreakdownReplay}
+                  className="ml-1 underline font-black"
+                >
+                  Stop
+                </button>
+              </div>
+            )}
+
+            {drawMode && tool === 'angle' && (
+              <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-30 rounded-full bg-slate-950/90 border border-cyan-400/40 px-3 py-1 text-[11px] font-semibold text-cyan-200">
+                Angle Tool: Tap 3 points (Point 1 → Vertex → Point 3) to measure degrees
+              </div>
+            )}
+          </div>
+
+          {/* Play, Rewind, Frame Step, Slow-Mo, Slider, S-Pen & Voiceover Dock Glued Directly Under Video */}
+          <BottomControlDock
+            compact
+            isPlaying={isPlaying}
+            currentTimeSec={currentTimeSec}
+            durationSec={durationSec}
+            playbackRate={playbackRate}
+            drawMode={drawMode}
+            isRecordingVoiceover={isRecordingVoiceover}
+            voiceoverElapsedSec={voiceoverElapsedSec}
+            phases={video.report?.phases ?? []}
+            activeView="deep-analysis"
+            canRecordVoiceover={isCoach}
+            onTogglePlay={() => onPlayingChange(!isPlaying)}
+            onRewind={() => handleSeek(Math.max(0, currentTimeSec - 0.5))}
+            onStepFrame={(dir) => handleSeek(currentTimeSec + dir * 0.04)}
+            onSeek={handleSeek}
+            onChangeRate={(rate) => {
+              onPlaybackRateChange(rate);
+              recordBreakdownEvent({ videoTimeSec: currentTimeSec, playbackRate: rate, activeTab: 'deep-analysis' });
+            }}
+            onToggleDraw={onToggleDraw}
+            onToggleVoiceover={handleToggleVoiceover}
+            onSwitchView={(target) => {
+              if (target === 'video') onSwitchToVideo();
+            }}
+          />
+        </div>
+      </div>
+
+      {/* Right Studio Column: Voiceover Breakdowns, Coach Notes, and Clip Switcher */}
+      <div className="xl:col-span-4 space-y-4">
+        {/* Saved Coach Voiceover Breakdowns */}
+        <div className="hud-panel rounded-2xl p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <Volume2 className="w-4 h-4 text-cyan-400" />
+              Voiceover Breakdowns ({video.breakdowns.length})
+            </h3>
+            {isCoach && (
+              <button
+                type="button"
+                onClick={handleToggleVoiceover}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                  isRecordingVoiceover
+                    ? 'bg-red-500 text-white animate-pulse'
+                    : 'bg-cyan-500 text-slate-950 hover:bg-cyan-400'
+                }`}
+              >
+                <Mic className="w-3 h-3" />
+                {isRecordingVoiceover ? `Stop (${voiceoverElapsedSec}s)` : 'New Voiceover'}
+              </button>
+            )}
+          </div>
+
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            Hit <strong>New Voiceover</strong>, talk while scrubbing slow-mo and drawing with your S-Pen — students play it back and watch every stroke sync live with your voice.
+          </p>
+
+          {video.breakdowns.length === 0 ? (
+            <div className="rounded-xl bg-slate-950/60 border border-dashed border-slate-700 p-4 text-center text-xs text-slate-400">
+              No voiceover breakdowns recorded on this clip yet.
             </div>
-
-            {/* Play, Rewind, Slow-Mo, Slider & S-Pen Controls Directly Under Video/Hologram! */}
-            <BottomControlDock
-              compact
-              isPlaying={isPlaying}
-              currentTimeSec={currentTimeSec}
-              durationSec={video.durationSec}
-              playbackRate={playbackRate}
-              drawMode={drawMode}
-              isRecordingVoiceover={false}
-              voiceoverElapsedSec={0}
-              phases={report.phases}
-              activeView="deep-analysis"
-              canRecordVoiceover={false}
-              onTogglePlay={() => onPlayingChange(!isPlaying)}
-              onRewind={() => onTimeChange(Math.max(0, currentTimeSec - 0.5))}
-              onStepFrame={(dir) =>
-                onTimeChange(Math.max(0, Math.min(video.durationSec, currentTimeSec + dir * 0.04)))
-              }
-              onSeek={onTimeChange}
-              onChangeRate={onPlaybackRateChange}
-              onToggleDraw={onToggleDraw}
-              onToggleVoiceover={() => undefined}
-              onSwitchView={(target) => {
-                if (target === 'video') onSwitchToVideo();
-              }}
-            />
-          </div>
-
-          {/* Right Console: Power-Loss Diagnostic Matrix & Priority Coaching Cue */}
-          <div className="xl:col-span-3 space-y-3">
-            <HoloCornerFrame title="Joint Power Diagnostics" badge={overallStyle.label}>
-              <div className="space-y-2">
-                {report.jointDiagnostics.map((d) => {
-                  const st = POWER_TIER_COLORS[d.tier];
-                  return (
-                    <div
-                      key={d.zone}
-                      className="rounded-lg bg-[#020a18]/90 border border-cyan-500/20 p-2.5"
+          ) : (
+            <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+              {video.breakdowns.map((bd) => {
+                const isThisPlaying = playingBreakdownId === bd.id;
+                return (
+                  <div
+                    key={bd.id}
+                    className={`rounded-xl border p-2.5 flex items-center justify-between gap-2 transition ${
+                      isThisPlaying
+                        ? 'bg-emerald-500/15 border-emerald-400/50'
+                        : 'bg-slate-900/70 border-slate-800'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handlePlayBreakdown(bd)}
+                      className="flex items-center gap-2 text-left flex-1 min-w-0"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                          <span
-                            className="w-2.5 h-2.5 rounded-full shrink-0"
-                            style={{
-                              backgroundColor: st.hex,
-                              boxShadow: `0 0 8px ${st.hex}`,
-                            }}
-                          />
-                          {d.label}
-                        </span>
-                        <span className={`text-xs font-mono font-bold ${st.textClass}`}>{d.score}%</span>
+                      <PlayCircle
+                        className={`w-5 h-5 shrink-0 ${
+                          isThisPlaying ? 'text-emerald-300' : 'text-cyan-400'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-white truncate">{bd.title}</div>
+                        <div className="text-[10px] text-slate-400 font-mono">
+                          {Math.max(1, Math.round(bd.durationMs / 1000))}s · {bd.events.length} synced cues
+                        </div>
                       </div>
-                      <div className="mt-1.5 h-1 rounded-full bg-slate-900 overflow-hidden">
-                        <div
-                          className="h-full rounded-full"
-                          style={{ width: `${d.score}%`, backgroundColor: st.hex }}
-                        />
-                      </div>
-                      <p className="text-[11px] text-slate-400 mt-1 leading-snug">{d.cue}</p>
-                    </div>
-                  );
-                })}
-              </div>
-            </HoloCornerFrame>
-
-            <HoloCornerFrame title="Priority Fix" badge="COACH CUE">
-              <p className="text-xs text-amber-100 leading-relaxed">{report.priorityFix}</p>
-            </HoloCornerFrame>
-          </div>
+                    </button>
+                    {isCoach && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteBreakdown(bd.id)}
+                        title="Delete voiceover"
+                        className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-slate-800"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
-        {/* Bottom Luminous Telemetry Bar (signature glowing orb bar from reference HUD) */}
-        <HoloTelemetryBar
-          leftLabel={`SEQUENCE PROGRESS · ${currentTimeSec.toFixed(2)}s / ${video.durationSec.toFixed(2)}s`}
-          rightLabel={`REAR ${activeWeight.rearPct}% → FRONT ${activeWeight.frontPct}%`}
-          progressPct={ratio * 100}
-          secondaryPct={activeWeight.frontPct}
-        />
+        {/* Coach Written Breakdown Notes & Timestamps */}
+        <div className="hud-panel rounded-2xl p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-white">Coach Breakdown Notes</h3>
+            {isCoach && (
+              <button
+                type="button"
+                onClick={handleInsertTimestamp}
+                className="inline-flex items-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-2 py-1 text-[11px] font-mono font-bold text-cyan-300"
+              >
+                <Plus className="w-3 h-3" />
+                Stamp {currentTimeSec.toFixed(2)}s
+              </button>
+            )}
+          </div>
+
+          {isCoach ? (
+            <>
+              <textarea
+                rows={4}
+                value={notesDraft}
+                onChange={(e) => setNotesDraft(e.target.value)}
+                placeholder="Write coaching cues, drill focus, and timestamp notes for this athlete..."
+                className="w-full rounded-xl bg-slate-950/90 border border-slate-700 focus:border-cyan-400 focus:outline-none p-2.5 text-xs text-slate-100 leading-relaxed"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-400">
+                  {video.markups.length} drawing{video.markups.length === 1 ? '' : 's'} saved on clip
+                </span>
+                <button
+                  type="button"
+                  onClick={handleSaveNotes}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold px-3.5 py-1.5 text-xs transition"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{notesSavedToast ? 'Saved!' : 'Save Notes'}</span>
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 text-xs text-slate-200 whitespace-pre-wrap leading-relaxed min-h-[76px]">
+              {video.coachNotes?.trim() || 'No written coach notes on this clip yet.'}
+            </div>
+          )}
+        </div>
+
+        {/* Quick Clip Switcher */}
+        <div className="hud-panel rounded-2xl p-4 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <Film className="w-4 h-4 text-cyan-400" />
+              Student Clips ({videos.length})
+            </h3>
+            <button
+              type="button"
+              onClick={onSwitchToVideo}
+              className="text-[11px] font-bold text-cyan-300 hover:text-cyan-200"
+            >
+              + Record / Import
+            </button>
+          </div>
+          <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+            {videos.map((v) => {
+              const selected = v.id === video.id;
+              return (
+                <button
+                  key={v.id}
+                  type="button"
+                  onClick={() => onSelectVideo(v)}
+                  className={`w-full text-left rounded-xl p-2.5 border transition ${
+                    selected
+                      ? 'bg-cyan-500/15 border-cyan-400/60'
+                      : 'bg-slate-900/60 border-slate-800 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-white truncate">{v.title}</span>
+                    <span className="text-[10px] font-mono uppercase text-cyan-300 shrink-0">
+                      {v.mode}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 flex items-center justify-between text-[10px] text-slate-400">
+                    <span>
+                      {v.markups.length} drawings · {v.breakdowns.length} voiceovers
+                    </span>
+                    <span>{v.durationSec.toFixed(1)}s</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
     </div>
   );

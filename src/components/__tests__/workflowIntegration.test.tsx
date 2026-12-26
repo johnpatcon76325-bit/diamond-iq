@@ -120,4 +120,28 @@ describe('DiamondIQ End-to-End Coach & Student Workflows', () => {
     expect(await screen.findByText(/Caleb Vance/i)).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /video/i })).toHaveAttribute('aria-selected', 'true');
   });
+
+  it('opens Deep Analysis directly into manual drawing & voiceover studio and renders 7-day hybrid workout calendar', async () => {
+    render(<App />);
+    await loginAsAdmin();
+    fireEvent.click((await screen.findAllByRole('button', { name: /open workspace/i }))[0]);
+
+    // Deep Analysis: manual drawing & voiceover studio (no 3D hologram)
+    fireEvent.click(await screen.findByRole('tab', { name: /deep analysis/i }));
+    expect(await screen.findByText(/Coach Film Breakdown & Telestrator/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /record voiceover/i })).toBeInTheDocument();
+    expect(screen.getByTitle('Arrow')).toBeInTheDocument();
+    expect(screen.getByTitle('Box')).toBeInTheDocument();
+    expect(screen.queryByText(/3D Holo Athlete/i)).not.toBeInTheDocument();
+
+    // Workouts: 7-day weekly calendar with Wednesday Eye & Reflex, Friday Walk Through Nature, and global theories
+    fireEvent.click(screen.getByRole('tab', { name: /workouts/i }));
+    expect(await screen.findByText(/Weekly Calendar Schedule/i)).toBeInTheDocument();
+    expect(screen.getByText(/Colored Ball Wall-Reaction Toss/i)).toBeInTheDocument();
+    expect(screen.getByText(/Small Ping-Pong Ball Wall Rebound Tracking/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Walk Through Nature/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Turkish Get-Up/i)).toBeInTheDocument();
+    expect(screen.getByText(/Japanese Shiko/i)).toBeInTheDocument();
+    expect(screen.getByText(/Russian Contrast Complex/i)).toBeInTheDocument();
+  });
 });

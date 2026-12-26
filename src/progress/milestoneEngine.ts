@@ -122,7 +122,7 @@ export function evaluateProgressMilestones(
     .filter((e) => e.category === 'strength')
     .reduce((acc, e) => acc + e.completedDates.length, 0);
   const quicknessTotal = allExercises
-    .filter((e) => e.category === 'quickness')
+    .filter((e) => e.category === 'quickness' || e.category === 'vision_reflex')
     .reduce((acc, e) => acc + e.completedDates.length, 0);
   const nutritionTotal = Object.values(nutrition.dailyCheckoffs).reduce(
     (acc, ids) => acc + ids.length,

@@ -18,7 +18,6 @@ import type {
   CoachProfile,
   CoachUpdate,
   DailyQuote,
-  MarkupStroke,
   MetricReading,
   NutritionPlan,
   ProReference,
@@ -398,9 +397,9 @@ export default function App() {
     return true;
   };
 
-  const handleAddStrokeFromDeep = async (stroke: MarkupStroke) => {
-    if (!activeVideo) return;
-    await handleSaveVideo({ ...activeVideo, markups: [...activeVideo.markups, stroke] });
+  const handleOpenDeepAnalysis = () => {
+    setDrawMode(true);
+    setActiveTab('deep-analysis');
   };
 
   return (
@@ -533,6 +532,9 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setActiveTab(id);
+                      if (id === 'deep-analysis') {
+                        setDrawMode(true);
+                      }
                       if (id === 'updates' && !isCoach) {
                         service.markUpdatesRead(activeStudent.id);
                       }
@@ -580,7 +582,7 @@ export default function App() {
                 onPlayingChange={setIsPlaying}
                 onPlaybackRateChange={setPlaybackRate}
                 onToggleDraw={() => setDrawMode((d) => !d)}
-                onSwitchToDeepAnalysis={() => setActiveTab('deep-analysis')}
+                onSwitchToDeepAnalysis={handleOpenDeepAnalysis}
                 onAnalysisCompleted={handleAnalysisCompleted}
               />
             )}
@@ -589,26 +591,25 @@ export default function App() {
               <DeepAnalysisTab
                 key={activeStudent.id}
                 video={activeVideo}
+                videos={videos}
                 resolvedVideoUrl={resolvedVideoUrl}
-                athleteWeightLbs={activeStudent.weightLbs}
                 currentTimeSec={currentTimeSec}
                 isPlaying={isPlaying}
                 playbackRate={playbackRate}
                 drawMode={drawMode}
                 isCoach={isCoach}
+                onSelectVideo={(v) => {
+                  setActiveVideoId(v.id);
+                  setCurrentTimeSec(0);
+                  setIsPlaying(false);
+                }}
+                onSaveVideo={handleSaveVideo}
+                onSaveAudioBlob={(k, b) => service.saveAudioBlob(activeStudent.id, k, b)}
+                onResolveMediaUrl={(u) => service.getMediaUrl(u)}
                 onTimeChange={setCurrentTimeSec}
                 onPlayingChange={setIsPlaying}
                 onPlaybackRateChange={setPlaybackRate}
                 onToggleDraw={() => setDrawMode((d) => !d)}
-                onAddStroke={handleAddStrokeFromDeep}
-                onUndoStroke={() => {
-                  if (activeVideo && activeVideo.markups.length > 0) {
-                    handleSaveVideo({ ...activeVideo, markups: activeVideo.markups.slice(0, -1) });
-                  }
-                }}
-                onClearStrokes={() => {
-                  if (activeVideo) handleSaveVideo({ ...activeVideo, markups: [] });
-                }}
                 onSwitchToVideo={() => setActiveTab('video')}
               />
             )}

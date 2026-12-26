@@ -1,5 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Circle, Eraser, Hand, Minus, PenTool, RotateCcw, Triangle } from 'lucide-react';
+import {
+  ArrowUpRight,
+  Circle,
+  Clock,
+  Eraser,
+  Hand,
+  Minus,
+  PenTool,
+  RotateCcw,
+  Square,
+  Triangle,
+} from 'lucide-react';
 import type { MarkupPoint, MarkupStroke, MarkupTool } from '../../types/domain';
 
 interface SPenCanvasProps {
@@ -7,12 +18,50 @@ interface SPenCanvasProps {
   strokes: MarkupStroke[];
   currentTimeSec: number;
   durationSec: number;
+  /** 'floating' overlays the top of the video; 'none' lets a parent render the docked toolbar outside the video */
+  toolbarMode?: 'floating' | 'none';
+  controlledTool?: MarkupTool;
+  controlledColor?: string;
+  controlledStrokeWidth?: number;
+  controlledPinMoment?: boolean;
+  controlledPalmReject?: boolean;
+  onToolChange?: (tool: MarkupTool) => void;
+  onColorChange?: (color: string) => void;
+  onStrokeWidthChange?: (width: number) => void;
+  onPinMomentChange?: (pin: boolean) => void;
+  onPalmRejectChange?: (reject: boolean) => void;
   onAddStroke: (stroke: MarkupStroke) => void;
   onUndo: () => void;
   onClear: () => void;
 }
 
-const COLORS = ['#00E5FF', '#22C55E', '#EAB308', '#F97316', '#EF4444', '#FFFFFF'];
+export const TELESTRATOR_COLORS: { hex: string; label: string }[] = [
+  { hex: '#00E5FF', label: 'Reference Cyan' },
+  { hex: '#22C55E', label: 'Optimal Green' },
+  { hex: '#EAB308', label: 'Watch Yellow' },
+  { hex: '#F97316', label: 'Leak Orange' },
+  { hex: '#EF4444', label: 'Fix Red' },
+  { hex: '#FFFFFF', label: 'High-Contrast White' },
+];
+
+export const TELESTRATOR_TOOLS: {
+  id: MarkupTool;
+  icon: React.ComponentType<{ className?: string }>;
+  label: string;
+}[] = [
+  { id: 'pen', icon: PenTool, label: 'Freehand' },
+  { id: 'arrow', icon: ArrowUpRight, label: 'Arrow' },
+  { id: 'line', icon: Minus, label: 'Line' },
+  { id: 'angle', icon: Triangle, label: 'Angle°' },
+  { id: 'circle', icon: Circle, label: 'Circle' },
+  { id: 'rect', icon: Square, label: 'Box' },
+];
+
+export const STROKE_WIDTHS: { value: number; label: string }[] = [
+  { value: 2.2, label: 'Thin' },
+  { value: 3.8, label: 'Med' },
+  { value: 6.0, label: 'Bold' },
+];
 
 function calcAngleDeg(a: MarkupPoint, vertex: MarkupPoint, c: MarkupPoint): number {
   const v1x = a.x - vertex.x;
@@ -30,18 +79,64 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
   strokes,
   currentTimeSec,
   durationSec,
+  toolbarMode = 'floating',
+  controlledTool,
+  controlledColor,
+  controlledStrokeWidth,
+  controlledPinMoment,
+  controlledPalmReject,
+  onToolChange,
+  onColorChange,
+  onStrokeWidthChange,
+  onPinMomentChange,
+  onPalmRejectChange,
   onAddStroke,
   onUndo,
   onClear,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [tool, setTool] = useState<MarkupTool>('pen');
-  const [color, setColor] = useState('#00E5FF');
-  const [palmReject, setPalmReject] = useState(false);
+  const [internalTool, setInternalTool] = useState<MarkupTool>('pen');
+  const [internalColor, setInternalColor] = useState('#00E5FF');
+  const [internalWidth, setInternalWidth] = useState<number>(3.8);
+  const [internalPinMoment, setInternalPinMoment] = useState(false);
+  const [internalPalmReject, setInternalPalmReject] = useState(false);
   const [stylusDetected, setStylusDetected] = useState(false);
   const [draftStroke, setDraftStroke] = useState<MarkupStroke | null>(null);
   const [anglePts, setAnglePts] = useState<MarkupPoint[]>([]);
   const drawingRef = useRef(false);
+
+  const tool = controlledTool ?? internalTool;
+  const color = controlledColor ?? internalColor;
+  const strokeWidth = controlledStrokeWidth ?? internalWidth;
+  const pinMoment = controlledPinMoment ?? internalPinMoment;
+  const palmReject = controlledPalmReject ?? internalPalmReject;
+
+  const setTool = (next: MarkupTool) => {
+    setInternalTool(next);
+    onToolChange?.(next);
+    setAnglePts([]);
+  };
+  const setColor = (next: string) => {
+    setInternalColor(next);
+    onColorChange?.(next);
+  };
+  const setStrokeWidth = (next: number) => {
+    setInternalWidth(next);
+    onStrokeWidthChange?.(next);
+  };
+  const setPinMoment = (next: boolean) => {
+    setInternalPinMoment(next);
+    onPinMomentChange?.(next);
+  };
+  const setPalmReject = (next: boolean) => {
+    setInternalPalmReject(next);
+    onPalmRejectChange?.(next);
+  };
+
+  // Clear pending angle vertices when switching tool externally
+  useEffect(() => {
+    setAnglePts([]);
+  }, [tool]);
 
   const renderStrokes = (ctx: CanvasRenderingContext2D, width: number, height: number) => {
     ctx.clearRect(0, 0, width, height);
@@ -57,15 +152,15 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
       ctx.fillStyle = s.color;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      ctx.shadowColor = s.color;
-      ctx.shadowBlur = 8;
+      ctx.shadowColor = 'rgba(0,0,0,0.65)';
+      ctx.shadowBlur = 4;
 
       if (s.tool === 'pen') {
         for (let i = 1; i < s.points.length; i++) {
           const prev = s.points[i - 1];
           const curr = s.points[i];
           const pressure = curr.pressure && curr.pressure > 0 ? curr.pressure : 0.55;
-          ctx.lineWidth = Math.max(2, s.width * (0.6 + pressure * 1.25));
+          ctx.lineWidth = Math.max(1.8, s.width * (0.62 + pressure * 1.15));
           ctx.beginPath();
           ctx.moveTo(prev.x * width, prev.y * height);
           ctx.lineTo(curr.x * width, curr.y * height);
@@ -79,6 +174,28 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
         ctx.moveTo(a.x * width, a.y * height);
         ctx.lineTo(b.x * width, b.y * height);
         ctx.stroke();
+      } else if (s.tool === 'arrow' && s.points.length >= 2) {
+        const a = s.points[0];
+        const b = s.points[s.points.length - 1];
+        const ax = a.x * width;
+        const ay = a.y * height;
+        const bx = b.x * width;
+        const by = b.y * height;
+        const angle = Math.atan2(by - ay, bx - ax);
+        const headLen = Math.max(12, s.width * 4.2);
+
+        ctx.lineWidth = s.width;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.lineTo(bx - headLen * Math.cos(angle - Math.PI / 6.5), by - headLen * Math.sin(angle - Math.PI / 6.5));
+        ctx.lineTo(bx - headLen * Math.cos(angle + Math.PI / 6.5), by - headLen * Math.sin(angle + Math.PI / 6.5));
+        ctx.closePath();
+        ctx.fill();
       } else if (s.tool === 'circle' && s.points.length >= 2) {
         const a = s.points[0];
         const b = s.points[s.points.length - 1];
@@ -89,6 +206,15 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
         ctx.beginPath();
         ctx.arc(a.x * width, a.y * height, r, 0, Math.PI * 2);
         ctx.stroke();
+      } else if (s.tool === 'rect' && s.points.length >= 2) {
+        const a = s.points[0];
+        const b = s.points[s.points.length - 1];
+        const x = Math.min(a.x, b.x) * width;
+        const y = Math.min(a.y, b.y) * height;
+        const rw = Math.abs(b.x - a.x) * width;
+        const rh = Math.abs(b.y - a.y) * height;
+        ctx.lineWidth = s.width;
+        ctx.strokeRect(x, y, rw, rh);
       } else if (s.tool === 'angle' && s.points.length >= 2) {
         ctx.lineWidth = s.width;
         ctx.beginPath();
@@ -102,23 +228,34 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
           const vx = s.points[1].x * width;
           const vy = s.points[1].y * height;
           ctx.shadowBlur = 0;
-          ctx.fillStyle = 'rgba(5,9,20,0.85)';
-          ctx.fillRect(vx + 8, vy - 22, 46, 22);
+          ctx.fillStyle = 'rgba(5,9,20,0.88)';
+          ctx.fillRect(vx + 8, vy - 24, 50, 24);
+          ctx.strokeStyle = s.color;
+          ctx.lineWidth = 1.2;
+          ctx.strokeRect(vx + 8, vy - 24, 50, 24);
           ctx.fillStyle = s.color;
-          ctx.font = 'bold 12px monospace';
-          ctx.fillText(`${deg}°`, vx + 14, vy - 7);
+          ctx.font = 'bold 13px monospace';
+          ctx.fillText(`${deg}°`, vx + 15, vy - 7);
         }
       }
       ctx.restore();
     }
 
-    // Pending angle helper dots
+    // Pending angle helper dots & live guide line
     if (anglePts.length > 0) {
       ctx.save();
       ctx.fillStyle = color;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      if (anglePts.length === 2) {
+        ctx.beginPath();
+        ctx.moveTo(anglePts[0].x * width, anglePts[0].y * height);
+        ctx.lineTo(anglePts[1].x * width, anglePts[1].y * height);
+        ctx.stroke();
+      }
       for (const pt of anglePts) {
         ctx.beginPath();
-        ctx.arc(pt.x * width, pt.y * height, 5, 0, Math.PI * 2);
+        ctx.arc(pt.x * width, pt.y * height, 5.5, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
@@ -171,11 +308,25 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
     return false;
   };
 
+  const getTimeBounds = () => {
+    if (pinMoment) {
+      return {
+        startTimeSec: Math.max(0, Number((currentTimeSec - 0.55).toFixed(3))),
+        endTimeSec: Number((currentTimeSec + 0.55).toFixed(3)),
+      };
+    }
+    return {
+      startTimeSec: 0,
+      endTimeSec: Math.max(10, durationSec),
+    };
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!active || shouldRejectPointer(e)) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = toNormPoint(e);
+    const bounds = getTimeBounds();
 
     if (tool === 'angle') {
       const next = [...anglePts, pt];
@@ -184,10 +335,9 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
           id: `stk-${Date.now()}`,
           tool: 'angle',
           color,
-          width: 3,
+          width: strokeWidth,
           points: next,
-          startTimeSec: 0,
-          endTimeSec: Math.max(10, durationSec),
+          ...bounds,
         });
         setAnglePts([]);
       } else {
@@ -201,10 +351,9 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
       id: `stk-${Date.now()}`,
       tool,
       color,
-      width: 3.5,
+      width: strokeWidth,
       points: [pt],
-      startTimeSec: 0,
-      endTimeSec: Math.max(10, durationSec),
+      ...bounds,
     });
   };
 
@@ -250,23 +399,13 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
         }`}
       />
 
-      {active && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center gap-1.5 rounded-2xl bg-slate-950/92 border border-cyan-400/40 px-3 py-2 shadow-xl backdrop-blur-md">
-          {(
-            [
-              { id: 'pen', icon: PenTool, label: 'Pen' },
-              { id: 'line', icon: Minus, label: 'Line' },
-              { id: 'angle', icon: Triangle, label: 'Angle' },
-              { id: 'circle', icon: Circle, label: 'Circle' },
-            ] as const
-          ).map(({ id, icon: Icon, label }) => (
+      {active && toolbarMode === 'floating' && (
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center gap-1.5 rounded-2xl bg-slate-950/92 border border-cyan-400/40 px-3 py-2 shadow-xl backdrop-blur-md max-w-[96%]">
+          {TELESTRATOR_TOOLS.map(({ id, icon: Icon, label }) => (
             <button
               key={id}
               type="button"
-              onClick={() => {
-                setTool(id);
-                setAnglePts([]);
-              }}
+              onClick={() => setTool(id)}
               title={label}
               className={`p-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition ${
                 tool === id ? 'bg-cyan-500 text-slate-950' : 'text-slate-300 hover:bg-slate-800'
@@ -280,15 +419,16 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
           <div className="w-px h-5 bg-slate-700 mx-0.5" />
 
           <div className="flex items-center gap-1">
-            {COLORS.map((c) => (
+            {TELESTRATOR_COLORS.map((c) => (
               <button
-                key={c}
+                key={c.hex}
                 type="button"
-                aria-label={`Ink color ${c}`}
-                onClick={() => setColor(c)}
-                style={{ backgroundColor: c }}
+                title={c.label}
+                aria-label={`Ink color ${c.label}`}
+                onClick={() => setColor(c.hex)}
+                style={{ backgroundColor: c.hex }}
                 className={`w-5 h-5 rounded-full border-2 transition ${
-                  color === c ? 'border-white scale-110' : 'border-slate-800'
+                  color === c.hex ? 'border-white scale-110' : 'border-slate-800'
                 }`}
               />
             ))}
@@ -296,9 +436,38 @@ export const SPenCanvas: React.FC<SPenCanvasProps> = ({
 
           <div className="w-px h-5 bg-slate-700 mx-0.5" />
 
+          <div className="flex items-center gap-0.5 rounded-lg bg-slate-900 p-0.5">
+            {STROKE_WIDTHS.map((sw) => (
+              <button
+                key={sw.label}
+                type="button"
+                onClick={() => setStrokeWidth(sw.value)}
+                className={`px-1.5 py-1 rounded text-[10px] font-bold transition ${
+                  strokeWidth === sw.value ? 'bg-cyan-500/30 text-cyan-100' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {sw.label}
+              </button>
+            ))}
+          </div>
+
           <button
             type="button"
-            onClick={() => setPalmReject((v) => !v)}
+            onClick={() => setPinMoment(!pinMoment)}
+            title="Pin new drawings to this moment (±0.55s) instead of entire clip"
+            className={`px-2 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition ${
+              pinMoment
+                ? 'bg-amber-400/25 text-amber-200 border border-amber-400/50'
+                : 'bg-slate-800 text-slate-400'
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5" />
+            <span>{pinMoment ? 'This Moment' : 'Full Clip'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPalmReject(!palmReject)}
             title="S-Pen Palm Rejection Lock (ignores finger/palm touches)"
             className={`px-2 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition ${
               palmReject

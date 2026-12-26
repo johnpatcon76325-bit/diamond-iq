@@ -15,6 +15,7 @@ import type {
   WorkoutPlan,
 } from '../types/domain';
 import { formatLocalDateKey } from './quoteBank';
+import { buildDefaultSevenDaySchedule } from './coachingLibrary';
 
 function makeLandmark(x: number, y: number, z: number, visibility = 0.96): Landmark3D {
   return { x, y, z, visibility };
@@ -438,142 +439,21 @@ export function createInitialDemoState(): DemoSeedState {
   const workoutsByStudent: Record<string, WorkoutPlan> = {
     'stu-marcus': {
       studentId: 'stu-marcus',
-      title: 'Off-Season Rotational Power & Lower-Half Block',
+      title: 'Weekly Hybrid Schedule (Global Theory + Reflex & Nature)',
       updatedAt: nowIso,
-      days: [
-        {
-          id: 'day-1',
-          dayLabel: 'Monday / Thursday',
-          focus: 'Lower-Half Force & Front-Side Brace',
-          exercises: [
-            {
-              id: 'ex-1',
-              name: 'Trap Bar Deadlift',
-              category: 'strength',
-              sets: 4,
-              reps: '5',
-              loadNote: 'RPE 8 · 225 lbs',
-              cue: 'Drive through midfoot, lock hips forcefully at top.',
-              completedDates: [today],
-            },
-            {
-              id: 'ex-2',
-              name: 'Split-Stance Front-Leg Isometric Hold',
-              category: 'strength',
-              sets: 3,
-              reps: '20s / side',
-              loadNote: 'Bodyweight + 25 lb DB',
-              cue: 'Zero front-knee wobble—mimic firm contact brace.',
-              completedDates: [today],
-            },
-            {
-              id: 'ex-3',
-              name: 'Rotational Med-Ball Scoop Toss',
-              category: 'quickness',
-              sets: 4,
-              reps: '6 / side',
-              loadNote: '8 lb Med Ball · Max Intent',
-              cue: 'Fire rear hip first while keeping chest closed for 0.1s.',
-              completedDates: [],
-            },
-          ],
-        },
-        {
-          id: 'day-2',
-          dayLabel: 'Tuesday / Friday',
-          focus: 'Explosive Quickness & Upper Durability',
-          exercises: [
-            {
-              id: 'ex-4',
-              name: '10-Yard Lateral Start Sprints',
-              category: 'quickness',
-              sets: 5,
-              reps: '10 yd',
-              loadNote: 'Full 90s rest',
-              cue: 'Stay low out of athletic crossover step.',
-              completedDates: [today],
-            },
-            {
-              id: 'ex-5',
-              name: 'Landmine Rotational Press',
-              category: 'strength',
-              sets: 3,
-              reps: '8 / side',
-              loadNote: '45 lb plate',
-              cue: 'Punch through with hips leading the shoulder.',
-              completedDates: [],
-            },
-          ],
-        },
-      ],
+      days: buildDefaultSevenDaySchedule(today),
     },
     'stu-caleb': {
       studentId: 'stu-caleb',
-      title: 'Pitcher Velocity & Arm-Care Durability',
+      title: 'Pitcher 7-Day Hybrid Schedule (Strength, Vision & Nature)',
       updatedAt: nowIso,
-      days: [
-        {
-          id: 'day-c1',
-          dayLabel: 'Monday / Thursday',
-          focus: 'Lower-Half Drive & Deceleration',
-          exercises: [
-            {
-              id: 'ex-c1',
-              name: 'Rear-Foot Elevated Split Squat',
-              category: 'strength',
-              sets: 4,
-              reps: '6 / leg',
-              loadNote: '50 lb DBs',
-              cue: 'Control descent, explode through lead heel.',
-              completedDates: [today],
-            },
-            {
-              id: 'ex-c2',
-              name: 'J-Band & Weighted Ball Reverse Throws',
-              category: 'arm_care',
-              sets: 3,
-              reps: '12',
-              loadNote: '1 lb Plyo Ball',
-              cue: 'Decelerate cleanly behind shoulder plane.',
-              completedDates: [today],
-            },
-          ],
-        },
-      ],
+      days: buildDefaultSevenDaySchedule(today),
     },
     'stu-devon': {
       studentId: 'stu-devon',
-      title: 'Catcher Pop-Time Quickness & Hip Mobility',
+      title: 'Catcher 7-Day Hybrid Schedule (Quickness, Reflex & Mobility)',
       updatedAt: nowIso,
-      days: [
-        {
-          id: 'day-d1',
-          dayLabel: 'Monday / Wednesday / Friday',
-          focus: 'Explosive Crouch Power & Quick Feet',
-          exercises: [
-            {
-              id: 'ex-d1',
-              name: 'Goblet Squat to Box Jump',
-              category: 'quickness',
-              sets: 4,
-              reps: '5',
-              loadNote: '40 lb KB → 24" Box',
-              cue: 'Explode low-to-forward, not straight up.',
-              completedDates: [today],
-            },
-            {
-              id: 'ex-d2',
-              name: '90/90 Hip Internal Rotation Mobility',
-              category: 'mobility',
-              sets: 3,
-              reps: '10 / side',
-              loadNote: 'Controlled tempo',
-              cue: 'Keep torso tall while opening hip capsule.',
-              completedDates: [],
-            },
-          ],
-        },
-      ],
+      days: buildDefaultSevenDaySchedule(today),
     },
   };
 

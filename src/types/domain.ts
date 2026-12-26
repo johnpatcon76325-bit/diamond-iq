@@ -115,7 +115,7 @@ export interface BiomechanicsReport {
   analyzedAt: string;
 }
 
-export type MarkupTool = 'pen' | 'line' | 'angle' | 'circle';
+export type MarkupTool = 'pen' | 'arrow' | 'line' | 'angle' | 'circle' | 'rect';
 
 export interface MarkupPoint {
   x: number; // normalized 0..1
@@ -174,10 +174,39 @@ export interface VideoClip {
   reviewedByCoach: boolean;
 }
 
+export type WorkoutCategory =
+  | 'strength'
+  | 'quickness'
+  | 'vision_reflex'
+  | 'nature_recovery'
+  | 'arm_care'
+  | 'mobility';
+
+export type TrainingMethodology =
+  | 'American'
+  | 'Russian'
+  | 'Japanese'
+  | 'Turkish'
+  | 'Vision/Reflex'
+  | 'Nature/Recovery'
+  | 'Custom';
+
+export type WeekdayKey = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+
+export type WorkoutDayTheme =
+  | 'strength'
+  | 'explosive'
+  | 'vision_reflex'
+  | 'global_flow'
+  | 'nature'
+  | 'game_speed'
+  | 'recovery';
+
 export interface WorkoutExercise {
   id: string;
   name: string;
-  category: 'strength' | 'quickness' | 'arm_care' | 'mobility';
+  category: WorkoutCategory;
+  methodology?: TrainingMethodology;
   sets: number;
   reps: string;
   loadNote: string;
@@ -187,8 +216,11 @@ export interface WorkoutExercise {
 
 export interface WorkoutDay {
   id: string;
+  weekday?: WeekdayKey;
   dayLabel: string;
   focus: string;
+  theme?: WorkoutDayTheme;
+  coachNote?: string;
   exercises: WorkoutExercise[];
 }
 
