@@ -619,12 +619,15 @@ export default function App() {
                 key={activeStudent.id}
                 student={activeStudent}
                 video={activeVideo}
+                resolvedStudentVideoUrl={resolvedVideoUrl}
                 customProRefs={proRefs}
                 isCoach={isCoach}
                 onSaveProReference={async (ref, blob) => {
                   await service.saveProReference(ref, blob);
                   setProRefs(await service.listProReferences());
                 }}
+                onResolveMediaUrl={(u) => service.getMediaUrl(u)}
+                onSaveStudentVideo={handleSaveVideo}
               />
             )}
 

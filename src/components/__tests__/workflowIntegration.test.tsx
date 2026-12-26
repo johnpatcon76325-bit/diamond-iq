@@ -134,7 +134,7 @@ describe('DiamondIQ End-to-End Coach & Student Workflows', () => {
     expect(screen.getByTitle('Box')).toBeInTheDocument();
     expect(screen.queryByText(/3D Holo Athlete/i)).not.toBeInTheDocument();
 
-    // Workouts: 7-day weekly calendar with Wednesday Eye & Reflex, Friday Walk Through Nature, and global theories
+    // Workouts: 7-day weekly calendar with Wednesday Eye & Reflex, Friday Walk Through Nature, global theories & 3-frame pictographs
     fireEvent.click(screen.getByRole('tab', { name: /workouts/i }));
     expect(await screen.findByText(/Weekly Calendar Schedule/i)).toBeInTheDocument();
     expect(screen.getByText(/Colored Ball Wall-Reaction Toss/i)).toBeInTheDocument();
@@ -143,5 +143,13 @@ describe('DiamondIQ End-to-End Coach & Student Workflows', () => {
     expect(screen.getByText(/Turkish Get-Up/i)).toBeInTheDocument();
     expect(screen.getByText(/Japanese Shiko/i)).toBeInTheDocument();
     expect(screen.getByText(/Russian Contrast Complex/i)).toBeInTheDocument();
+    expect(screen.getAllByAltText(/3-frame realistic/i).length).toBeGreaterThanOrEqual(5);
+
+    // Pro Compare: real pro player video comparison (zero 3D rendering)
+    fireEvent.click(screen.getByRole('tab', { name: /pro compare/i }));
+    expect(await screen.findByText(/Pro Video Comparison Lab/i)).toBeInTheDocument();
+    expect(screen.getByText(/Upload a Real Pro Player Clip/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /video overlay/i })).toBeInTheDocument();
+    expect(screen.queryByText(/Loading Sculpted 3D Athlete Mesh/i)).not.toBeInTheDocument();
   });
 });
