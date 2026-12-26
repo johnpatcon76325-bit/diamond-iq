@@ -16,9 +16,7 @@ import {
   Sparkles,
   Trash2,
   Trees,
-  X,
   Zap,
-  ZoomIn,
 } from 'lucide-react';
 import type {
   TrainingMethodology,
@@ -40,7 +38,6 @@ import {
   type WorkoutFocusTag,
   type WorkoutTemplatePreset,
 } from '../../data/coachingLibrary';
-import { resolveWorkoutPictograph, type WorkoutPictographInfo } from '../../data/workoutPictographs';
 
 interface WorkoutsTabProps {
   plan: WorkoutPlan;
@@ -175,11 +172,6 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
 
   // Calendar day filter ('all' shows full Monday-Sunday week, or click any weekday card to focus on that day)
   const [selectedDayId, setSelectedDayId] = useState<'all' | string>('all');
-  const [zoomPictograph, setZoomPictograph] = useState<{
-    name: string;
-    cue: string;
-    info: WorkoutPictographInfo;
-  } | null>(null);
 
   // Coach click-to-build library & templates state
   const [showLibrary, setShowLibrary] = useState(false);
@@ -930,7 +922,6 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
                   const isEditingThis = editingExKey === `${day.id}:${ex.id}`;
                   const catInfo = CAT_BADGE[ex.category] ?? CAT_BADGE.strength;
                   const methodBadge = ex.methodology ? METHODOLOGY_BADGE[ex.methodology] : null;
-                  const picto = resolveWorkoutPictograph(ex);
 
                   return (
                     <div
@@ -1011,98 +1002,70 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
                           />
                         </form>
                       ) : (
-                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                          {/* Left: Exercise Info + Action Buttons */}
-                          <div className="flex-1 min-w-0 space-y-2">
-                            <div className="space-y-1">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="text-sm font-bold text-white">{ex.name}</span>
-                                {ex.methodology && methodBadge && (
-                                  <span
-                                    className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${methodBadge}`}
-                                  >
-                                    {ex.methodology}
-                                  </span>
-                                )}
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-sm font-bold text-white">{ex.name}</span>
+                              {ex.methodology && methodBadge && (
                                 <span
-                                  className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${catInfo.cls}`}
+                                  className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${methodBadge}`}
                                 >
-                                  {catInfo.label}
+                                  {ex.methodology}
                                 </span>
-                                <span className="text-xs font-mono text-cyan-300">
-                                  {ex.sets} × {ex.reps}
-                                </span>
-                                {ex.loadNote && (
-                                  <span className="text-xs text-slate-400">· {ex.loadNote}</span>
-                                )}
-                              </div>
-                              <p className="text-xs text-slate-400 leading-relaxed">{ex.cue}</p>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => toggleExerciseToday(day.id, ex.id)}
-                                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold border transition ${
-                                  doneToday
-                                    ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                                    : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                                }`}
+                              )}
+                              <span
+                                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${catInfo.cls}`}
                               >
-                                {doneToday ? (
-                                  <CheckCircle2 className="w-4 h-4" />
-                                ) : (
-                                  <Circle className="w-4 h-4" />
-                                )}
-                                <span>{doneToday ? 'Done Today' : 'Mark Done Today'}</span>
-                              </button>
-                              {isCoach && (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => startEditExercise(day.id, ex)}
-                                    aria-label="Edit exercise"
-                                    className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-slate-800/80"
-                                  >
-                                    <Edit3 className="w-4 h-4" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleRemoveExercise(day.id, ex.id)}
-                                    aria-label="Remove exercise"
-                                    className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-slate-800/80"
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                </>
+                                {catInfo.label}
+                              </span>
+                              <span className="text-xs font-mono text-cyan-300">
+                                {ex.sets} × {ex.reps}
+                              </span>
+                              {ex.loadNote && (
+                                <span className="text-xs text-slate-400">· {ex.loadNote}</span>
                               )}
                             </div>
+                            <p className="text-xs text-slate-400">{ex.cue}</p>
                           </div>
 
-                          {/* Right: Realistic 3-Frame Movement Sequence Pictograph */}
-                          <button
-                            type="button"
-                            onClick={() => setZoomPictograph({ name: ex.name, cue: ex.cue, info: picto })}
-                            title="Tap to enlarge 3-frame form guide"
-                            className="group shrink-0 w-full md:w-64 lg:w-72 rounded-xl overflow-hidden border border-cyan-500/25 hover:border-cyan-400/70 bg-[#0b1324] transition text-left"
-                          >
-                            <div className="relative aspect-[16/9] w-full overflow-hidden bg-[#0b1324]">
-                              <img
-                                src={picto.imageUrl}
-                                alt={picto.alt}
-                                loading="lazy"
-                                className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                              />
-                              <span className="absolute top-1.5 right-1.5 rounded-md bg-slate-950/80 border border-cyan-400/35 p-1 text-cyan-300 opacity-80 group-hover:opacity-100">
-                                <ZoomIn className="w-3 h-3" />
-                              </span>
-                            </div>
-                            <div className="grid grid-cols-3 divide-x divide-slate-800 bg-slate-950/95 px-1 py-1 text-center text-[9px] font-mono font-bold text-cyan-200/90">
-                              <span>{picto.phases[0]}</span>
-                              <span>{picto.phases[1]}</span>
-                              <span>{picto.phases[2]}</span>
-                            </div>
-                          </button>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleExerciseToday(day.id, ex.id)}
+                              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold border transition ${
+                                doneToday
+                                  ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                                  : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                              }`}
+                            >
+                              {doneToday ? (
+                                <CheckCircle2 className="w-4 h-4" />
+                              ) : (
+                                <Circle className="w-4 h-4" />
+                              )}
+                              <span>{doneToday ? 'Done Today' : 'Mark Done Today'}</span>
+                            </button>
+                            {isCoach && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => startEditExercise(day.id, ex)}
+                                  aria-label="Edit exercise"
+                                  className="p-2 rounded-lg text-slate-400 hover:text-cyan-300"
+                                >
+                                  <Edit3 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveExercise(day.id, ex.id)}
+                                  aria-label="Remove exercise"
+                                  className="p-2 rounded-lg text-slate-500 hover:text-rose-400"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -1113,44 +1076,6 @@ export const WorkoutsTab: React.FC<WorkoutsTabProps> = ({ plan, isCoach, onSaveP
           );
         })}
       </div>
-
-      {/* Full-Size 3-Frame Pictograph Lightbox Modal */}
-      {zoomPictograph && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setZoomPictograph(null)}
-        >
-          <div
-            className="max-w-3xl w-full rounded-2xl overflow-hidden bg-[#0b1324] border border-cyan-400/45 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-4 py-3 bg-slate-950 border-b border-cyan-500/25 flex items-center justify-between gap-2">
-              <div>
-                <h4 className="text-sm font-bold text-white">{zoomPictograph.name}</h4>
-                <p className="text-xs text-slate-400">{zoomPictograph.cue}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setZoomPictograph(null)}
-                aria-label="Close pictograph preview"
-                className="p-1.5 rounded-lg bg-slate-900 text-slate-300 hover:text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <img
-              src={zoomPictograph.info.imageUrl}
-              alt={zoomPictograph.info.alt}
-              className="w-full h-auto object-contain bg-[#0b1324]"
-            />
-            <div className="grid grid-cols-3 divide-x divide-slate-800 bg-slate-950 px-3 py-2 text-center text-xs font-mono font-bold text-cyan-200">
-              <span>{zoomPictograph.info.phases[0]}</span>
-              <span>{zoomPictograph.info.phases[1]}</span>
-              <span>{zoomPictograph.info.phases[2]}</span>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

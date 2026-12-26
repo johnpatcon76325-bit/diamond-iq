@@ -56,6 +56,21 @@ async function getIdbValue<T>(key: string): Promise<T | undefined> {
   });
 }
 
+async function deleteIdbValue(key: string): Promise<void> {
+  if (!key.startsWith('idb://')) return;
+  try {
+    const db = await openBlobDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore cleanup error in environments without IndexedDB
+  }
+}
+
 function makeId(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
 }
@@ -583,6 +598,35 @@ export class LocalDemoService implements DataService {
     return { ...persistedClip, poseFrames: clip.poseFrames };
   }
 
+  async deleteVideo(studentId: string, videoId: string): Promise<void> {
+    const state = this.loadState();
+    const session = this.requireSession();
+    this.assertStudentAccess(state, session, studentId);
+    const existing = state.videosByStudent[studentId] ?? [];
+    const target = existing.find((v) => v.id === videoId);
+    if (!target) return;
+
+    state.videosByStudent[studentId] = existing.filter((v) => v.id !== videoId);
+    this.saveState(state);
+
+    // Clean up local IndexedDB blobs & object URLs for the deleted clip only
+    const keysToClean: string[] = [];
+    if (target.videoUrl.startsWith('idb://')) keysToClean.push(target.videoUrl);
+    if (target.poseBlobUrl?.startsWith('idb://')) keysToClean.push(target.poseBlobUrl);
+    for (const bd of target.breakdowns ?? []) {
+      if (bd.audioUrl?.startsWith('idb://')) keysToClean.push(bd.audioUrl);
+    }
+    for (const key of keysToClean) {
+      const cachedUrl = this.objectUrls.get(key);
+      if (cachedUrl) {
+        URL.revokeObjectURL(cachedUrl);
+        this.objectUrls.delete(key);
+      }
+      await deleteIdbValue(key);
+    }
+    this.notifyStudent(studentId);
+  }
+
   async saveAudioBlob(studentId: string, key: string, blob: Blob): Promise<string> {
     const state = this.loadState();
     const session = this.requireSession();
@@ -792,6 +836,25 @@ export class LocalDemoService implements DataService {
     state.proRefsByCoach[session.coachId] = [saved, ...existing.filter((r) => r.id !== saved.id)];
     this.saveState(state);
     return saved;
+  }
+
+  async deleteProReference(refId: string): Promise<void> {
+    const state = this.loadState();
+    const session = this.requireSession();
+    this.assertCoachAccess(state, session);
+    const existing = state.proRefsByCoach[session.coachId] ?? [];
+    const target = existing.find((r) => r.id === refId);
+    if (!target) return;
+    state.proRefsByCoach[session.coachId] = existing.filter((r) => r.id !== refId);
+    this.saveState(state);
+    if (target.videoUrl?.startsWith('idb://')) {
+      const cachedUrl = this.objectUrls.get(target.videoUrl);
+      if (cachedUrl) {
+        URL.revokeObjectURL(cachedUrl);
+        this.objectUrls.delete(target.videoUrl);
+      }
+      await deleteIdbValue(target.videoUrl);
+    }
   }
 
   async getDailyQuotes(coachId?: string): Promise<Record<string, DailyQuote>> {

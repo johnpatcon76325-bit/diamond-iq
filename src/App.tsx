@@ -310,6 +310,16 @@ export default function App() {
     await loadStudentData(activeStudent.id);
   };
 
+  const handleDeleteVideo = async (videoId: string) => {
+    if (!activeStudent) return;
+    await service.deleteVideo(activeStudent.id, videoId);
+    if (activeVideoId === videoId) {
+      setIsPlaying(false);
+      setCurrentTimeSec(0);
+    }
+    await loadStudentData(activeStudent.id);
+  };
+
   const handleAnalysisCompleted = async (clip: VideoClip) => {
     if (!activeStudent) return;
     await service.saveVideo(activeStudent.id, clip);
@@ -576,6 +586,7 @@ export default function App() {
                   setIsPlaying(false);
                 }}
                 onSaveVideo={handleSaveVideo}
+                onDeleteVideo={handleDeleteVideo}
                 onSaveAudioBlob={(k, b) => service.saveAudioBlob(activeStudent.id, k, b)}
                 onResolveMediaUrl={(u) => service.getMediaUrl(u)}
                 onTimeChange={setCurrentTimeSec}
@@ -604,6 +615,7 @@ export default function App() {
                   setIsPlaying(false);
                 }}
                 onSaveVideo={handleSaveVideo}
+                onDeleteVideo={handleDeleteVideo}
                 onSaveAudioBlob={(k, b) => service.saveAudioBlob(activeStudent.id, k, b)}
                 onResolveMediaUrl={(u) => service.getMediaUrl(u)}
                 onTimeChange={setCurrentTimeSec}
@@ -624,6 +636,10 @@ export default function App() {
                 isCoach={isCoach}
                 onSaveProReference={async (ref, blob) => {
                   await service.saveProReference(ref, blob);
+                  setProRefs(await service.listProReferences());
+                }}
+                onDeleteProReference={async (refId) => {
+                  await service.deleteProReference(refId);
                   setProRefs(await service.listProReferences());
                 }}
                 onResolveMediaUrl={(u) => service.getMediaUrl(u)}

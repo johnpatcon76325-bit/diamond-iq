@@ -48,6 +48,7 @@ interface DeepAnalysisTabProps {
   isCoach: boolean;
   onSelectVideo: (video: VideoClip) => void;
   onSaveVideo: (video: VideoClip, blob?: Blob) => Promise<void>;
+  onDeleteVideo: (videoId: string) => Promise<void>;
   onSaveAudioBlob: (key: string, blob: Blob) => Promise<string>;
   onResolveMediaUrl: (url: string) => Promise<string>;
   onTimeChange: (timeSec: number) => void;
@@ -83,6 +84,7 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
   isCoach,
   onSelectVideo,
   onSaveVideo,
+  onDeleteVideo,
   onSaveAudioBlob,
   onResolveMediaUrl,
   onTimeChange,
@@ -119,6 +121,7 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
   // Coach written breakdown notes
   const [notesDraft, setNotesDraft] = useState<string>(video?.coachNotes ?? '');
   const [notesSavedToast, setNotesSavedToast] = useState(false);
+  const [confirmDeleteClipId, setConfirmDeleteClipId] = useState<string | null>(null);
 
   useEffect(() => {
     setNotesDraft(video?.coachNotes ?? '');
@@ -469,6 +472,16 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
   const handleInsertTimestamp = () => {
     const stamp = `[${currentTimeSec.toFixed(2)}s] `;
     setNotesDraft((prev) => (prev ? `${prev}\n${stamp}` : stamp));
+  };
+
+  const handleDeleteCurrentClip = async (clipId: string, title: string) => {
+    if (confirmDeleteClipId !== clipId) {
+      setConfirmDeleteClipId(clipId);
+      return;
+    }
+    setConfirmDeleteClipId(null);
+    await onDeleteVideo(clipId);
+    setStatusMessage(`Deleted "${title}". All other clips stay saved in the library.`);
   };
 
   const nextZoom = () => {
@@ -940,30 +953,47 @@ export const DeepAnalysisTab: React.FC<DeepAnalysisTabProps> = ({
           <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
             {videos.map((v) => {
               const selected = v.id === video.id;
+              const isConfirming = confirmDeleteClipId === v.id;
               return (
-                <button
+                <div
                   key={v.id}
-                  type="button"
-                  onClick={() => onSelectVideo(v)}
-                  className={`w-full text-left rounded-xl p-2.5 border transition ${
+                  className={`rounded-xl p-2 border transition flex items-center justify-between gap-2 ${
                     selected
                       ? 'bg-cyan-500/15 border-cyan-400/60'
                       : 'bg-slate-900/60 border-slate-800 hover:border-slate-700'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-white truncate">{v.title}</span>
-                    <span className="text-[10px] font-mono uppercase text-cyan-300 shrink-0">
-                      {v.mode}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 flex items-center justify-between text-[10px] text-slate-400">
-                    <span>
-                      {v.markups.length} drawings · {v.breakdowns.length} voiceovers
-                    </span>
-                    <span>{v.durationSec.toFixed(1)}s</span>
-                  </div>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => onSelectVideo(v)}
+                    className="flex-1 text-left min-w-0"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-white truncate">{v.title}</span>
+                      <span className="text-[10px] font-mono uppercase text-cyan-300 shrink-0">
+                        {v.mode}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-between text-[10px] text-slate-400">
+                      <span>
+                        {v.markups.length} drawings · {v.breakdowns.length} voiceovers
+                      </span>
+                      <span>{v.durationSec.toFixed(1)}s</span>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteCurrentClip(v.id, v.title)}
+                    aria-label={`Delete ${v.title}`}
+                    className={`shrink-0 rounded-lg px-1.5 py-1 text-[10px] font-bold transition ${
+                      isConfirming
+                        ? 'bg-rose-600 text-white'
+                        : 'text-slate-500 hover:text-rose-400 hover:bg-slate-800'
+                    }`}
+                  >
+                    {isConfirming ? 'Delete?' : <Trash2 className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
               );
             })}
           </div>

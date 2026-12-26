@@ -959,7 +959,9 @@ service cloud.firestore {
                   && areImmutableFieldsUnchanged(['reviewedByCoach', 'coachNotes', 'breakdowns']))
             );
 
-          allow delete: if isActiveCoach(coachId);
+          allow delete: if isActiveCoach(coachId)
+            || (isStudent(coachId, studentId)
+                && resource.data.source == 'student_upload');
         }
 
         // -----------------------------------------------------------

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  Edit3,
+  Film,
   FlipHorizontal2,
   Gauge,
   Layers,
@@ -14,6 +16,7 @@ import {
   SkipBack,
   SkipForward,
   SplitSquareHorizontal,
+  Trash2,
   Upload,
   Video as VideoIcon,
   Wrench,
@@ -36,6 +39,7 @@ interface ProCompareTabProps {
   customProRefs: ProReference[];
   isCoach: boolean;
   onSaveProReference: (ref: ProReference, blob?: Blob) => Promise<void>;
+  onDeleteProReference: (refId: string) => Promise<void>;
   onResolveMediaUrl: (url: string) => Promise<string>;
   onSaveStudentVideo: (video: VideoClip) => Promise<void>;
 }
@@ -64,6 +68,7 @@ export const ProCompareTab: React.FC<ProCompareTabProps> = ({
   customProRefs,
   isCoach,
   onSaveProReference,
+  onDeleteProReference,
   onResolveMediaUrl,
   onSaveStudentVideo,
 }) => {
@@ -88,11 +93,15 @@ export const ProCompareTab: React.FC<ProCompareTabProps> = ({
   const [proDurationSec, setProDurationSec] = useState<number>(2.5);
   const [studentDurationSec, setStudentDurationSec] = useState<number>(video?.durationSec ?? 2.0);
 
-  // Upload form state for naming a real Pro Player clip
+  // Upload form state for single or batch (8-9+) Pro Player clips
   const [proNameDraft, setProNameDraft] = useState('');
   const [proModeDraft, setProModeDraft] = useState<MechanicMode>(mode);
   const [proHandDraft, setProHandDraft] = useState<Handedness>(hand);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const [uploadingBatch, setUploadingBatch] = useState<{ current: number; total: number } | null>(null);
+  const [editingProId, setEditingProId] = useState<string | null>(null);
+  const [editProNameDraft, setEditProNameDraft] = useState('');
+  const [confirmDeleteProId, setConfirmDeleteProId] = useState<string | null>(null);
 
   // Comparison view, mirroring, sync points, and dual playback state
   const [viewMode, setViewMode] = useState<'side-by-side' | 'overlay'>('side-by-side');
@@ -273,58 +282,108 @@ export const ProCompareTab: React.FC<ProCompareTabProps> = ({
     }
   }, [isStudentSample, video, studentTargetTime]);
 
-  const handleUploadProClip = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const cleanFileName = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
-    const displayName = proNameDraft.trim() || cleanFileName || 'Pro Player Clip';
-
-    // Probe video duration cleanly
+  const probeVideoDuration = (file: File): Promise<number> => {
     const tempUrl = URL.createObjectURL(file);
     const probe = document.createElement('video');
     probe.preload = 'metadata';
     probe.src = tempUrl;
-    const dur = await new Promise<number>((resolve) => {
-      const timer = setTimeout(() => resolve(3.0), 3000);
+    return new Promise<number>((resolve) => {
+      const timer = setTimeout(() => {
+        URL.revokeObjectURL(tempUrl);
+        resolve(3.0);
+      }, 3000);
       probe.onloadedmetadata = () => {
         clearTimeout(timer);
-        resolve(Number.isFinite(probe.duration) && probe.duration > 0 ? probe.duration : 3.0);
+        const dur = Number.isFinite(probe.duration) && probe.duration > 0 ? probe.duration : 3.0;
+        URL.revokeObjectURL(tempUrl);
+        resolve(dur);
       };
       probe.onerror = () => {
         clearTimeout(timer);
+        URL.revokeObjectURL(tempUrl);
         resolve(3.0);
       };
     });
-    URL.revokeObjectURL(tempUrl);
+  };
 
-    const newRef: ProReference = {
-      id: `pro-video-${Date.now()}`,
-      name: displayName,
-      subtitle: `${proModeDraft.toUpperCase()} · ${proHandDraft}H · ${dur.toFixed(1)}s`,
-      mode: proModeDraft,
-      handedness: proHandDraft,
-      isBuiltIn: false,
-      syncFrameSec: Number((dur / 2).toFixed(2)),
-      poseFrames: [],
-      benchmarkMetrics: {
-        peakRearLoadPct: 72,
-        contactFrontLoadPct: 70,
-        hipShoulderSeparationDeg: 40,
-        targetPowerScore: 95,
-      },
-      keyPoints: [
-        'Head stays quiet through load and contact/release.',
-        'Hips initiate cleanly ahead of upper-body rotation.',
-      ],
-    };
-    await onSaveProReference(newRef, file);
-    setSelectedProId(newRef.id);
+  const formatFileNameAsProTitle = (filename: string): string => {
+    const stripped = filename.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+    if (!stripped) return 'Pro Player Clip';
+    return stripped.replace(/\b\w/g, (ch) => ch.toUpperCase());
+  };
+
+  const handleUploadProClips = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
+
+    setUploadingBatch({ current: 0, total: files.length });
+    let lastUploadedId = '';
+    let lastDur = 3.0;
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      setUploadingBatch({ current: i + 1, total: files.length });
+      const displayName =
+        files.length === 1 && proNameDraft.trim()
+          ? proNameDraft.trim()
+          : formatFileNameAsProTitle(file.name);
+
+      const dur = await probeVideoDuration(file);
+      const refId = `pro-video-${Date.now()}-${i}`;
+      const newRef: ProReference = {
+        id: refId,
+        name: displayName,
+        subtitle: `${proModeDraft.toUpperCase()} · ${proHandDraft}H · ${dur.toFixed(1)}s`,
+        mode: proModeDraft,
+        handedness: proHandDraft,
+        isBuiltIn: false,
+        syncFrameSec: Number((dur / 2).toFixed(2)),
+        poseFrames: [],
+        benchmarkMetrics: {
+          peakRearLoadPct: 72,
+          contactFrontLoadPct: 70,
+          hipShoulderSeparationDeg: 40,
+          targetPowerScore: 95,
+        },
+        keyPoints: [
+          'Head stays quiet through load and contact/release.',
+          'Hips initiate cleanly ahead of upper-body rotation.',
+        ],
+      };
+      await onSaveProReference(newRef, file);
+      lastUploadedId = refId;
+      lastDur = dur;
+    }
+
+    setUploadingBatch(null);
+    if (lastUploadedId) setSelectedProId(lastUploadedId);
     setProNameDraft('');
-    setProDurationSec(dur);
+    setProDurationSec(lastDur);
     setProSyncAnchor(0);
     setProOffsetSec(0);
-    setUploadStatus(`Uploaded Pro Video "${displayName}" (${dur.toFixed(1)}s) — ready to compare side-by-side!`);
+    setUploadStatus(
+      files.length === 1
+        ? `Saved Pro Video to database — ready to compare side-by-side!`
+        : `Saved ${files.length} Pro Player videos into your Pro Compare database! Pick any clip below to contrast.`
+    );
     e.target.value = '';
+  };
+
+  const handleRenameProClip = async (e: React.FormEvent, pro: ProReference) => {
+    e.preventDefault();
+    if (!editProNameDraft.trim()) return;
+    await onSaveProReference({ ...pro, name: editProNameDraft.trim() });
+    setEditingProId(null);
+  };
+
+  const handleDeleteProClip = async (pro: ProReference) => {
+    if (confirmDeleteProId !== pro.id) {
+      setConfirmDeleteProId(pro.id);
+      return;
+    }
+    setConfirmDeleteProId(null);
+    await onDeleteProReference(pro.id);
+    setUploadStatus(`Removed "${pro.name}" from Pro Compare database.`);
   };
 
   const handleAddProKeyPoint = async (e: React.FormEvent) => {
@@ -421,40 +480,146 @@ export const ProCompareTab: React.FC<ProCompareTabProps> = ({
           </div>
         </div>
 
-        {/* Coach Pro Swing Upload Strip */}
+        {/* Coach Pro Swing Database Bulk Upload Strip (1 or 8–9+ pro videos at once) */}
         {isCoach && (
-          <div className="rounded-xl bg-slate-950/80 border border-cyan-500/25 p-3 flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              value={proNameDraft}
-              onChange={(e) => setProNameDraft(e.target.value)}
-              placeholder="Pro Player Name (e.g. Aaron Judge, Shohei Ohtani, Bryce Harper)"
-              className="flex-1 min-w-[210px] rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white"
-            />
-            <select
-              aria-label="Pro clip mechanic"
-              value={proModeDraft}
-              onChange={(e) => setProModeDraft(e.target.value as MechanicMode)}
-              className="rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200"
-            >
-              <option value="hitting">Hitting</option>
-              <option value="pitching">Pitching</option>
-              <option value="catching">Catching</option>
-            </select>
-            <select
-              aria-label="Pro clip handedness"
-              value={proHandDraft}
-              onChange={(e) => setProHandDraft(e.target.value as Handedness)}
-              className="rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200"
-            >
-              <option value="R">Right (R)</option>
-              <option value="L">Left (L)</option>
-            </select>
-            <label className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold px-3.5 py-1.5 text-xs cursor-pointer transition">
-              <Upload className="w-3.5 h-3.5" />
-              <span>Upload Pro Video</span>
-              <input type="file" accept="video/*" onChange={handleUploadProClip} className="hidden" />
-            </label>
+          <div className="rounded-xl bg-slate-950/80 border border-cyan-500/25 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="font-bold text-amber-300 flex items-center gap-1.5">
+                <Film className="w-3.5 h-3.5" />
+                Admin Pro Swing Database ({customProRefs.filter((p) => Boolean(p.videoUrl)).length} saved)
+              </span>
+              <span className="text-slate-400">
+                Select 1 video or highlight 8–9+ pro swings at once to stock your coach comparison library.
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={proNameDraft}
+                onChange={(e) => setProNameDraft(e.target.value)}
+                placeholder="Optional name for single clip (batch uploads auto-name from filenames)"
+                className="flex-1 min-w-[210px] rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white"
+              />
+              <select
+                aria-label="Pro clip mechanic"
+                value={proModeDraft}
+                onChange={(e) => setProModeDraft(e.target.value as MechanicMode)}
+                className="rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200"
+              >
+                <option value="hitting">Hitting</option>
+                <option value="pitching">Pitching</option>
+                <option value="catching">Catching</option>
+              </select>
+              <select
+                aria-label="Pro clip handedness"
+                value={proHandDraft}
+                onChange={(e) => setProHandDraft(e.target.value as Handedness)}
+                className="rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200"
+              >
+                <option value="R">Right (R)</option>
+                <option value="L">Left (L)</option>
+              </select>
+              <label className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold px-3.5 py-1.5 text-xs cursor-pointer transition">
+                <Upload className="w-3.5 h-3.5" />
+                <span>
+                  {uploadingBatch
+                    ? `Uploading ${uploadingBatch.current}/${uploadingBatch.total}...`
+                    : 'Upload Pro Videos (Batch)'}
+                </span>
+                <input
+                  type="file"
+                  accept="video/*"
+                  multiple
+                  onChange={handleUploadProClips}
+                  className="hidden"
+                />
+              </label>
+            </div>
+          </div>
+        )}
+
+        {/* Clickable Pro Swing Database Picker (choose from all 8–9+ saved pro swings) */}
+        {uploadedPros.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-44 overflow-y-auto pr-1">
+            {uploadedPros.map((pro) => {
+              const isSelected = selectedPro?.id === pro.id;
+              const isEditing = editingProId === pro.id;
+              const isConfirmingDel = confirmDeleteProId === pro.id;
+              return (
+                <div
+                  key={pro.id}
+                  className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 transition ${
+                    isSelected
+                      ? 'bg-amber-400/15 border-amber-400/70'
+                      : 'bg-slate-900/75 border-slate-800 hover:border-slate-600'
+                  }`}
+                >
+                  {isEditing && isCoach ? (
+                    <form
+                      onSubmit={(e) => handleRenameProClip(e, pro)}
+                      className="flex items-center gap-1.5 flex-1"
+                    >
+                      <input
+                        type="text"
+                        value={editProNameDraft}
+                        onChange={(e) => setEditProNameDraft(e.target.value)}
+                        className="flex-1 rounded bg-slate-950 border border-amber-400/50 px-2 py-1 text-xs text-white"
+                      />
+                      <button
+                        type="submit"
+                        className="rounded bg-amber-400 text-slate-950 font-bold px-2 py-1 text-[10px]"
+                      >
+                        Save
+                      </button>
+                    </form>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedProId(pro.id);
+                          setProSyncAnchor(0);
+                          setProOffsetSec(0);
+                        }}
+                        className="flex-1 text-left min-w-0"
+                      >
+                        <div className="text-xs font-bold text-white truncate">{pro.name}</div>
+                        <div className="text-[10px] font-mono text-amber-300/90 truncate">
+                          {pro.subtitle}
+                        </div>
+                      </button>
+                      {isCoach && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingProId(pro.id);
+                              setEditProNameDraft(pro.name);
+                            }}
+                            aria-label={`Rename ${pro.name}`}
+                            className="p-1 rounded text-slate-400 hover:text-amber-300"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteProClip(pro)}
+                            aria-label={`Delete pro clip ${pro.name}`}
+                            className={`rounded px-1.5 py-1 text-[10px] font-bold transition ${
+                              isConfirmingDel
+                                ? 'bg-rose-600 text-white'
+                                : 'text-slate-500 hover:text-rose-400'
+                            }`}
+                          >
+                            {isConfirmingDel ? 'Delete?' : <Trash2 className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -605,8 +770,8 @@ export const ProCompareTab: React.FC<ProCompareTabProps> = ({
                       {isCoach && (
                         <label className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold px-4 py-2 text-xs cursor-pointer transition">
                           <Upload className="w-4 h-4" />
-                          <span>Choose Pro Video File</span>
-                          <input type="file" accept="video/*" onChange={handleUploadProClip} className="hidden" />
+                          <span>Choose Pro Video(s)</span>
+                          <input type="file" accept="video/*" multiple onChange={handleUploadProClips} className="hidden" />
                         </label>
                       )}
                     </div>

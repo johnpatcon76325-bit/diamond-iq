@@ -8,6 +8,7 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -20,7 +21,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
-import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
+import { deleteObject, getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
 import type {
   AuthSession,
   BodyCompPlan,
@@ -235,6 +236,19 @@ export class FirebaseService implements DataService {
     return { ...docPayload, poseFrames: clip.poseFrames };
   }
 
+  async deleteVideo(studentId: string, videoId: string): Promise<void> {
+    const { db, storage } = getFirebaseClients();
+    const session = await this.requireSession();
+    await deleteDoc(doc(db, 'coaches', session.coachId, 'students', studentId, 'videos', videoId));
+    const paths = [
+      `coaches/${session.coachId}/students/${studentId}/videos/${videoId}`,
+      `coaches/${session.coachId}/students/${studentId}/pose/${videoId}.json`,
+    ];
+    for (const p of paths) {
+      await deleteObject(storageRef(storage, p)).catch(() => undefined);
+    }
+  }
+
   async saveAudioBlob(studentId: string, key: string, blob: Blob): Promise<string> {
     const { storage } = getFirebaseClients();
     const session = await this.requireSession();
@@ -427,6 +441,13 @@ export class FirebaseService implements DataService {
     const saved: ProReference = { ...ref, coachId: session.coachId, videoUrl };
     await setDoc(doc(db, 'coaches', session.coachId, 'proReferences', ref.id), saved);
     return saved;
+  }
+
+  async deleteProReference(refId: string): Promise<void> {
+    const { db, storage } = getFirebaseClients();
+    const session = await this.requireSession();
+    await deleteDoc(doc(db, 'coaches', session.coachId, 'proReferences', refId));
+    await deleteObject(storageRef(storage, `coaches/${session.coachId}/proReferences/${refId}`)).catch(() => undefined);
   }
 
   async getDailyQuotes(coachId?: string): Promise<Record<string, DailyQuote>> {

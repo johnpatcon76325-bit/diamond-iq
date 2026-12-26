@@ -67,6 +67,7 @@ export interface DataService {
 
   listVideos(studentId: string): Promise<VideoClip[]>;
   saveVideo(studentId: string, clip: VideoClip, mediaBlob?: Blob): Promise<VideoClip>;
+  deleteVideo(studentId: string, videoId: string): Promise<void>;
   saveAudioBlob(studentId: string, key: string, blob: Blob): Promise<string>;
   getMediaUrl(keyOrUrl: string): Promise<string>;
 
@@ -89,6 +90,7 @@ export interface DataService {
 
   listProReferences(): Promise<ProReference[]>;
   saveProReference(ref: ProReference, mediaBlob?: Blob): Promise<ProReference>;
+  deleteProReference(refId: string): Promise<void>;
 
   getDailyQuotes(coachId?: string): Promise<Record<string, DailyQuote>>;
   saveDailyQuote(quote: DailyQuote): Promise<DailyQuote>;
